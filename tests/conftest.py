@@ -17,6 +17,8 @@ def client(tmp_path, monkeypatch):
     doc_root = tmp_path / "docs"
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
     monkeypatch.setenv("NOTED_API_TOKEN", TEST_API_TOKEN)
+    # i test non devono mai toccare il Cestino vero dell'utente
+    monkeypatch.setenv("NOTED_TRASH_DIR", str(tmp_path / "trash"))
 
     # db.config persists settings (doc_root, api_token, ...) to a real,
     # machine-wide file (see db/paths.py::config_path). Redirect it into

@@ -181,12 +181,12 @@ def test_board_due_and_gantt_smoke(client):
     assert board.status_code == 200
     assert any(n["id"] == note["id"] for n in board.json()["todo"])
 
-    discuss_note = client.post(
+    waiting_note = client.post(
         "/api/notes?ctx=work",
-        json={"content": "discutere scope", "status": "discuss"},
+        json={"content": "attendo conferma scope", "status": "waiting"},
     ).json()
     board = client.get("/api/board?ctx=work")
-    assert any(n["id"] == discuss_note["id"] for n in board.json()["discuss"])
+    assert any(n["id"] == waiting_note["id"] for n in board.json()["waiting"])
 
     due = client.get("/api/notes/due?ctx=work")
     assert due.status_code == 200
@@ -641,65 +641,6 @@ def test_client_projects_endpoint_for_note_form_autocomplete(client):
     assert client.get("/api/gantt/client-projects?ctx=home").json() == []
 
 
-def test_gantt_absence_crud_and_context_scoping(client):
-    created = client.post("/api/gantt/absences?ctx=work", json={
-        "person": "Marco", "start_date": "2026-09-01", "end_date": "2026-09-14",
-    })
-    assert created.status_code == 201
-    absence_id = created.json()["id"]
-    assert created.json()["person"] == "Marco"
-
-    listed = client.get("/api/gantt/absences?ctx=work").json()
-    assert any(a["id"] == absence_id for a in listed)
-
-    # non deve comparire in un altro contesto
-    assert client.get("/api/gantt/absences?ctx=home").json() == []
-
-    # compare anche nella risposta aggregata del Gantt
-    gantt = client.get("/api/gantt?ctx=work").json()
-    assert any(a["id"] == absence_id for a in gantt["absences"])
-
-    # date invertite rifiutate
-    invalid = client.post("/api/gantt/absences?ctx=work", json={
-        "person": "Marco", "start_date": "2026-09-14", "end_date": "2026-09-01",
-    })
-    assert invalid.status_code == 400
-
-    # elimina, non cancellabile due volte, non cancellabile da un altro contesto
-    assert client.delete(f"/api/gantt/absences/{absence_id}?ctx=home").status_code == 404
-    assert client.delete(f"/api/gantt/absences/{absence_id}?ctx=work").status_code == 204
-    assert client.delete(f"/api/gantt/absences/{absence_id}?ctx=work").status_code == 404
-
-
-def test_gantt_absence_color_override(client):
-    created = client.post("/api/gantt/absences?ctx=work", json={
-        "person": "Giulia", "start_date": "2026-09-01", "end_date": "2026-09-05", "color": "#34d399",
-    })
-    assert created.status_code == 201
-    assert created.json()["color"] == "#34d399"
-    absence_id = created.json()["id"]
-
-    # colore non valido rifiutato in creazione
-    rejected = client.post("/api/gantt/absences?ctx=work", json={
-        "person": "Giulia", "start_date": "2026-09-01", "end_date": "2026-09-05", "color": "not-a-color",
-    })
-    assert rejected.status_code == 400
-
-    # PATCH aggiorna il colore
-    patched = client.patch(f"/api/gantt/absences/{absence_id}?ctx=work", json={"color": "#f472b6"})
-    assert patched.status_code == 200
-    assert patched.json()["color"] == "#f472b6"
-
-    # PATCH con colore non valido rifiutato
-    assert client.patch(f"/api/gantt/absences/{absence_id}?ctx=work", json={"color": "red"}).status_code == 400
-
-    # PATCH con null torna al colore automatico
-    reset = client.patch(f"/api/gantt/absences/{absence_id}?ctx=work", json={"color": None})
-    assert reset.status_code == 200
-    assert reset.json()["color"] is None
-
-    # non modificabile da un altro contesto
-    assert client.patch(f"/api/gantt/absences/{absence_id}?ctx=home", json={"color": "#fbbf24"}).status_code == 404
 
 
 def test_stream_linked_notes_ordered_by_period_not_creation(client):
@@ -1082,8 +1023,9 @@ def test_document_upload_list_download_and_delete(client, tmp_path):
     assert file_res.content == b"hello noted"
 
     deleted = client.delete(f"/api/docs/{doc['id']}?remove_file=true")
-    assert deleted.status_code == 204
+    assert deleted.status_code == 200 and deleted.json()["file_removed"] is True
     assert not (tmp_path / "docs" / Path(doc["rel_path"])).exists()
+    assert client.get("/api/docs?ctx=work").json() == []
 
 
 def test_document_path_traversal_is_rejected(client, tmp_path):
@@ -1285,12 +1227,6 @@ def _llm_up(monkeypatch):
     monkeypatch.setattr(llm, "check_available", lambda: None)
 
 
-def test_recap_requires_local_llm(client, monkeypatch):
-    _llm_down(monkeypatch)
-    res = client.post("/api/recap?ctx=work")
-    assert res.status_code == 503
-    assert "Ollama" in res.json()["detail"]
-
 
 def test_email_draft_requires_local_llm(client, monkeypatch):
     note = client.post("/api/notes?ctx=work", json={"content": "chiedere aggiornamento a Marco"}).json()
@@ -1352,52 +1288,92 @@ def test_email_draft_generates_saves_and_reuses_without_calling_ai_again(client,
     assert calls[-1] == ("refine", "rendila più breve")
 
 
-def test_daily_recap_streams_and_saves(client, monkeypatch):
-    _llm_up(monkeypatch)
-    recap_module = importlib.import_module("ai.recap")
-    monkeypatch.setattr(recap_module, "stream_recap", lambda notes, target_date, gantt=None: iter(["daily", " recap"]))
-
-    client.post("/api/notes?ctx=work", json={"content": "done today"})
-    res = client.post("/api/recap?ctx=work")
-    assert res.status_code == 200
-    assert res.text == "daily recap"
-
-    recent = client.get("/api/recaps/recent?ctx=work&days=1")
-    assert recent.status_code == 200
-    assert recent.json()[0]["summary"] == "daily recap"
-    assert recent.json()[0]["notes_count"] == 1
 
 
-def test_weekly_recap_streams_and_saves(client, monkeypatch):
-    _llm_up(monkeypatch)
-    recap_module = importlib.import_module("ai.recap")
-    monkeypatch.setattr(recap_module, "stream_weekly_from_notes", lambda notes, gantt=None: iter(["weekly", " recap"]))
 
-    client.post("/api/notes?ctx=work", json={"content": "weekly item"})
-    res = client.post("/api/recap/weekly?ctx=work")
-    assert res.status_code == 200
-    assert res.text == "weekly recap"
+def test_font_size_setting_is_wired(client):
+    """Dimensione del testo: attributo applicato prima del primo disegno, 5 pulsanti in Impostazioni,
+    scala in CSS e nessun font-size in px rimasto (altrimenti quel testo non scalerebbe)."""
+    import re
+    from pathlib import Path
+    html = client.get("/").text
+    assert "dataset.font" in html and html.index("dataset.font") < html.index("/static/css/app.css")
+    assert re.findall(r'class="font-size-btn" data-size="(\w+)"', html) == ["xs", "s", "m", "l", "xl"]
+    css = Path(__file__).parent.parent / "web" / "static" / "css" / "app.css"
+    text = css.read_text()
+    for size, pct in {"xs": 90, "s": 100, "m": 110, "l": 120, "xl": 135}.items():
+        assert re.search(rf'html\[data-font="{size}"\]\s*\{{\s*font-size:\s*{pct}%;', text), size
+    assert "@media print { html { font-size: 100% !important; } }" in text
+    assert not re.search(r"font-size:\s*[0-9.]+px", text)
 
-    recent = client.get("/api/recaps/recent?ctx=work&days=1")
-    assert recent.status_code == 200
-    assert recent.json()[0]["summary"] == "weekly recap"
+
+def test_gantt_notes_expose_dependencies(client):
+    """Il Gantt riceve blocked_by / blocks per disegnare le frecce blocker → bloccato."""
+    blocker = client.post("/api/notes?ctx=work", json={"content": "fornire accessi", "cliente": "ACME", "project": "DEPS"}).json()
+    blocked = client.post("/api/notes?ctx=work", json={"content": "configurare ambiente", "cliente": "ACME", "project": "DEPS"}).json()
+    client.post(f"/api/notes/{blocked['id']}/deps?ctx=work", json={"blocker_id": blocker["id"]})
+
+    proj = next(p for p in client.get("/api/gantt?ctx=work").json()["projects"] if p["name"] == "DEPS")
+    by_id = {n["id"]: n for n in proj["notes"]}
+    assert by_id[blocker["id"]]["blocks"] == [blocked["id"]]
+    assert by_id[blocker["id"]]["blocked_by"] == []
+    assert by_id[blocked["id"]]["blocked_by"] == [blocker["id"]]
 
 
-def test_format_gantt_reads_streams_shape(client):
-    """_format_gantt deve leggere project["streams"] (non più "milestones") e
-    non esplodere su uno Stream senza date (end_date None)."""
-    from datetime import date
-    from ai.recap import _format_gantt
+def test_period_notes_are_gantt_backgrounds_not_rows(client):
+    """Una nota con tag "periodo" (+ date + cliente) è uno sfondo del Gantt: non è una riga,
+    non è in Board/Oggi, ma resta nella lista note."""
+    client.post("/api/notes?ctx=work", json={
+        "content": "task normale", "cliente": "ACME", "project": "PERIODI", "status": "todo"})
+    p = client.post("/api/notes?ctx=work", json={
+        "content": "Frozen zone", "cliente": "ACME", "tags": "periodo",
+        "start_date": "2026-12-21", "due_date": "2027-01-06"}).json()
 
-    gantt = {
-        "projects": [{
-            "name": "ACME",
-            "streams": [
-                {"name": "Stream A", "phases": [{"name": "Analisi", "start_date": None, "end_date": None}]},
-                {"name": "Stream B", "phases": [{"name": "Release", "start_date": "2026-09-01", "end_date": "2026-09-10"}]},
-            ],
-        }]
-    }
-    text = _format_gantt(gantt, date(2026, 9, 5))
-    assert "Release" in text
-    assert "Analisi" not in text  # senza date, non è "attivo" per il recap
+    g = client.get("/api/gantt?ctx=work").json()
+    assert [(x["content"], x["cliente"], x["start_date"], x["end_date"], x["color"]) for x in g["periods"]] == [
+        ("Frozen zone", "ACME", "2026-12-21", "2027-01-06", "#ef4444")]
+    proj = next(x for x in g["projects"] if x["name"] == "PERIODI")
+    assert p["id"] not in {n["id"] for n in proj["notes"]}
+    assert p["id"] in {n["id"] for n in client.get("/api/notes?ctx=work").json()}
+
+
+def test_closures_crud_and_in_gantt(client):
+    r = client.post("/api/gantt/closures", json={"start_date": "2026-12-07", "end_date": "2026-12-08", "label": "Festa"})
+    assert r.status_code == 201
+    cid = r.json()["id"]
+    assert client.post("/api/gantt/closures", json={"start_date": "2026-12-09", "end_date": "2026-12-01"}).status_code == 400
+    assert client.post("/api/gantt/closures", json={"start_date": "boh"}).status_code == 400
+
+    closures = client.get("/api/gantt?ctx=work").json()["closures"]
+    assert [(c["start_date"], c["end_date"], c["label"]) for c in closures] == [("2026-12-07", "2026-12-08", "Festa")]
+
+    assert client.delete(f"/api/gantt/closures/{cid}").status_code == 204
+    assert client.delete(f"/api/gantt/closures/{cid}").status_code == 404
+    assert client.get("/api/gantt?ctx=work").json()["closures"] == []
+
+
+def test_italian_holidays_added_once(client):
+    from db import config
+    assert config._easter(2026).isoformat() == "2026-04-05"
+    assert client.post("/api/gantt/closures/italian-holidays?year=2026").json() == {"added": 11}
+    days = {c["start_date"]: c["label"] for c in client.get("/api/gantt?ctx=work").json()["closures"]}
+    assert days["2026-04-06"] == "Pasquetta" and days["2026-12-08"] == "Immacolata"
+    # una seconda volta non duplica; un giorno già coperto da una chiusura non viene riaggiunto
+    assert client.post("/api/gantt/closures/italian-holidays?year=2026").json() == {"added": 0}
+    assert client.post("/api/gantt/closures/italian-holidays?year=1900").status_code == 400
+
+
+def test_gantt_exposes_future_occurrences_of_recurring_task(client):
+    from datetime import date, timedelta
+    due = (date.today() + timedelta(days=3)).isoformat()
+    n = client.post("/api/notes?ctx=work", json={
+        "content": "forecast ore", "cliente": "ACME", "project": "DB", "status": "todo",
+        "due_date": due, "recurrence": "monthly"}).json()
+    proj = next(p for p in client.get("/api/gantt?ctx=work").json()["projects"] if p["name"] == "DB")
+    note = next(x for x in proj["notes"] if x["id"] == n["id"])
+    assert note["recurrence"] == "monthly" and len(note["future"]) >= 10
+    assert all(f > due for f in note["future"])
+    # una volta completato, la serie continua nel task nuovo: niente fantasmi sul vecchio
+    client.patch(f"/api/notes/{n['id']}?ctx=work", json={"status": "done"})
+    proj = next(p for p in client.get("/api/gantt?ctx=work").json()["projects"] if p["name"] == "DB")
+    assert next(x for x in proj["notes"] if x["id"] == n["id"])["future"] == []

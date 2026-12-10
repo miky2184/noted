@@ -123,6 +123,185 @@ noted web --port 8080
 
 ---
 
+## Note di meeting
+
+Il pulsante **📝** accanto alla barra di inserimento (o **📝 Nuovo meeting** nella pagina Clienti, con cliente/progetto già compilati) apre un modulo con titolo, data, cliente, progetto, partecipanti, **appunti**, **decisioni** e **azioni** (una per riga). Si può registrare anche un meeting passato scegliendo la data.
+
+- **✨ Struttura con AI** (Ollama locale): incolli gli appunti così come sono e propone la divisione in decisioni, azioni e partecipanti, usando solo ciò che è scritto. È una proposta da rivedere; **↩ Ripristina il testo originale** riporta gli appunti com'erano. Le decisioni/azioni proposte si aggiungono a quelle già scritte, non le sostituiscono.
+- **Salva e crea attività dalle azioni**: propone un'attività per ogni azione (da confermare); `@persona`, `!alta`, `venerdì` nelle azioni vengono interpretati e le attività ereditano cliente e progetto.
+- Il meeting è una normale nota (tag `meeting`, senza stato) ma **non compare** tra le note, la Board, il Gantt né in Oggi: vive nella sezione **🗓 Meeting** della pagina Clienti (elenco dei meeting del cliente/progetto, un clic lo riapre). Resta ricercabile, "Chiedi" lo trova e il recap della giornata ne tiene conto. Un meeting senza cliente/progetto si trova in Clienti › "Senza cliente".
+- **📌 Decisioni** nella pagina cliente/progetto: il registro delle decisioni prese nei meeting (clic = apre il meeting). Sono anche una sezione del report di avanzamento ("Decisioni dai meeting").
+- Nessuna migrazione del database. I link incollati negli appunti finiscono nel raccoglitore Link.
+
+## Aggiornamenti sui task
+
+Ogni task ha un **diario di aggiornamenti datati** (💬 sulla scheda, o clic sull'ultimo aggiornamento mostrato sotto il testo): "in attesa esecuzione AMS", poi "chiedere conferma a Stefania…". Il testo del task non viene mai riscritto; gli aggiornamenti si possono modificare ed eliminare.
+
+- Per cambiare anche il task nello stesso gesto usa **comandi espliciti** nel testo dell'aggiornamento: `/wip` `/attesa` `/bloccato` `/fatto` e `sollecito 18/11`. Esempio: `/wip sollecito 18/11 chiedere conferma a Stefania della corretta estrazione`. Il resto è solo testo: "risponde domani" non sposta nessuna scadenza.
+- L'ultimo aggiornamento compare in Oggi, Note, Clienti e Board (badge 💬 N), è cercabile (ricerca e "Chiedi") e può comparire nel report di avanzamento (opzione "Ultimo aggiornamento di ogni task").
+- Eliminando un task spariscono anche i suoi aggiornamenti. Sono inclusi nel backup JSON.
+
+## Report di avanzamento
+
+Nella pagina 🏢 Clienti il pulsante **📄 Report** genera lo stato di avanzamento di un cliente o di un progetto, direttamente dai task (senza AI, quindi istantaneo e senza invenzioni): sintesi, completato nel periodo, in corso, in attesa/bloccate, in ritardo, prossime scadenze (14 giorni), appunti e decisioni.
+
+- Scegli il periodo (7/14/30 giorni) e le sezioni; il testo è **modificabile** prima dell'invio.
+- Esporta in **Word (.docx)**, **PDF** (finestra di stampa → "Salva come PDF") o Markdown, oppure copia il testo. Usa lo stesso export dell'Editor.
+- Per un cliente intero ogni voce indica il progetto; non compaiono informazioni interne (solleciti, priorità interne tranne "priorità alta" sulle scadenze).
+- "Completato nel periodo" usa la data di completamento reale (`completed_at`, impostata quando un task passa a "done"). Per i task chiusi prima di questa funzione la data è quella dell'ultimo aggiornamento.
+
+## Recap AI (giornaliero e settimanale)
+
+Il recap parte dai **fatti registrati**, non dalle sole note create nel giorno: task **completati** (anche se creati giorni fa), **aggiornamenti** scritti, nuove attività e appunti, **meeting** con decisioni e azioni, e lo stato attuale di ciò che va seguito (**solleciti**, **ritardi**, task **in attesa/bloccati**, scadenze dei prossimi 7 giorni). L'AI locale (Ollama) riscrive questi fatti in forma leggibile — sezioni *Completato · Novità e aggiornamenti · Decisioni · Da seguire · Per domani* — usando **solo** quelli e mantenendo i riferimenti alle note (`#12`, cliccabili a occhio nelle risposte e nel recap).
+
+- **Senza Ollama** il recap non fallisce: ottieni gli stessi fatti così come sono, con un avviso ("senza elaborazione AI"), e viene salvato lo stesso.
+- Se nel periodo non è stato registrato nulla non si interpella il modello ("Nessuna attività registrata oggi").
+- Un recap interrotto a metà (Ollama si ferma) non viene salvato.
+- Vale anche per il **recap automatico** programmato e per `noted recap [--weekly] [--date YYYY-MM-DD] [--save]`.
+- Qualità: `qwen2.5:14b` è molto più fedele ai fatti di `llama3.2` (più lento: ~40 s contro ~8 s); con il modello piccolo capita che appiattisca le decisioni o riformuli male.
+
+## Pulizia dei task fermi
+
+In **Oggi**, la sezione *💤 Ferme da oltre 7 giorni* ha il pulsante **🧹 Rivedi**: una vista con tutti i task aperti che non tocchi da oltre 7 giorni (dal più fermo), con cliente, progetto, stato, scadenza e ultimo aggiornamento. **Non cambia nulla da sola**: ogni task ha le sue scelte, e ogni scelta la fai tu.
+
+- **✓ Ancora attivo**: lo segni come rivisto oggi; esce dall'elenco per un'altra settimana (nient'altro cambia).
+- **Rimanda +3 gg / +1 sett / +2 sett**: imposta un sollecito; il task torna in Oggi (🔔 Da sollecitare) alla data scelta.
+- **💬 Aggiorna**: scrivi un aggiornamento nel diario del task (che quindi non è più fermo).
+- **✔ Chiudi**: completato (se è ricorrente nasce il successivo).
+- **🗑 Elimina**: solo dopo conferma.
+
+Un task con un **sollecito futuro** non è considerato fermo (l'hai messo da parte apposta). Gli appunti senza stato, i task completati e i meeting non compaiono.
+
+## Dimensione del testo
+
+⚙ Impostazioni › **Dimensione del testo**: XS · S · M · L · XL (90% · 100% · 110% · 120% · 135%). **S è la dimensione storica dell'app; M è la predefinita**. Si applica subito a tutta l'interfaccia (testo, spaziature e colonne laterali), è salvata **per dispositivo** (telefono e computer possono averne di diverse) e non cambia la stampa del Gantt.
+
+## Editor Markdown: a capo, codice, scorciatoie
+
+- **↵ a capo** (barra strumenti, acceso di default): ogni Invio è un a-capo (`<br>`) nell'anteprima e nei file esportati. Spento = Markdown standard (le righe consecutive si uniscono; per andare a capo servono due spazi o una riga vuota). La scelta è ricordata.
+  - **DOCX**: le righe consecutive restano un paragrafo, separate da un a-capo (`<br>`); la riga vuota apre un nuovo paragrafo.
+  - **PDF**: come l'anteprima. **MD**: con l'opzione accesa le righe di testo consecutive terminano con due spazi (a-capo "forte"), così gli altri lettori (GitHub, Obsidian…) mostrano gli stessi a-capo; titoli, liste, tabelle e codice restano intatti.
+- **`</>` = blocco di codice su più righe** (racchiude la selezione tra ``` oppure apre un blocco vuoto con il cursore dentro); **`x`** è il codice nella riga. **―** inserisce una linea orizzontale. Nuovi: ☑ lista di cose da fare, ❝ citazione, 🔗 collegamento.
+- **Annulla (⌘Z) funziona** anche dopo i pulsanti della barra; ripremere B/I/`x`/titolo/lista toglie la formattazione.
+
+| Scorciatoia (Ctrl al posto di ⌘ su Windows/Linux) | Azione |
+|---|---|
+| ⌘B · ⌘I · ⌘E | grassetto · corsivo · codice nella riga |
+| ⌘⌥1 · ⌘⌥2 · ⌘⌥3 | titolo 1 · 2 · 3 |
+| ⌘⇧8 · ⌘⇧7 · ⌘⇧9 · ⌘⇧. | lista puntata · numerata · da fare · citazione |
+| ⌘⌥C · ⌘⌥- · ⌘⌥L | blocco di codice · linea orizzontale · collegamento |
+| Invio in una lista | continua l'elenco (numero successivo, nuova casella); su una voce vuota lo chiude |
+| Tab · ⇧Tab | rientro di liste e righe selezionate (altrove Tab sposta il focus, per accessibilità) |
+
+⌘K resta la ricerca globale. Alcune combinazioni potrebbero essere riservate dal browser o dal sistema: ogni funzione è comunque nella barra strumenti, e l'elenco è nella finestra `?`.
+
+## Cerca in tutte le note
+
+Il campo **🔎 Cerca** nella barra in alto (sempre visibile, accanto alle schede) cerca in **tutte** le note del contesto attivo, di qualunque giorno e stato: testo, cliente, progetto, assegnatario, tag, **aggiornamenti** dei task, task **completati** e verbali dei **meeting**.
+
+- **Scorciatoie:** `/` oppure `⌘K` (Ctrl+K) da qualunque punto; `↑ ↓` per scorrere, `Invio` per aprire, `Esc` per chiudere.
+- **Tollerante:** maiuscole e accenti non contano ("perche" trova "perché"); più parole = **tutte** devono comparire, in qualunque ordine e anche in campi diversi ("credem utenze" = cliente + testo).
+- **Risultati:** i più pertinenti per primi (la corrispondenza nel testo conta più di quella in cliente/progetto), con un estratto di testo attorno alla parola e le parole evidenziate; i risultati trovati negli aggiornamenti mostrano anche la riga dell'aggiornamento.
+- **Un clic:** una nota si apre nel suo giorno, evidenziata; un meeting si apre nel suo modulo.
+- Si cerca dopo 2 caratteri; vengono mostrati i primi 40 risultati (con il totale).
+
+## Team e assenze
+
+Il tab **👥 Team** raccoglie le persone (tu compreso), i **progetti a cui lavorano** e le loro **assenze** (dal, al, breve descrizione).
+
+- **Progetti:** ogni persona è assegnata a uno o più progetti. Chi ha **"tutti i progetti"** (tu, di norma) lavora su tutti, anche su quelli che nasceranno dopo.
+- **Gantt:** in alto, nella sezione 🌴 Assenze, **una riga per persona** con le barre (descrizione e date) in una tinta sobria per persona (tavolozza di 7 colori tenui, modificabili). Lo **sfondo colorato** copre **solo i progetti della persona**: la tua assenza colora tutto, quella di un collaboratore solo i suoi progetti; una persona senza progetti non colora nulla.
+- **Task:** `@mar` nella riga rapida diventa `@mario` se nel Team c'è una sola persona che inizia così; i nomi del Team sono suggeriti anche nei campi assegnatario. Se assegni un task a chi è assente nel giorno di inizio o scadenza, compare un avviso (anteprima, salvataggio e modifiche); i task completati non avvisano.
+- **Oggi** mostra chi è assente oggi o nei prossimi 7 giorni; la **pagina cliente/progetto** mostra le assenze (in corso o dei prossimi 30 giorni) di chi lavora lì.
+- Eliminare una persona elimina anche le sue assenze e assegnazioni (i task a lei assegnati non cambiano). Le persone sono per contesto e sono incluse nel backup.
+- Rimossi dal Gantt la sezione assenze del pannello laterale e "+ progetto sfondo".
+
+## Notifiche del mattino
+
+Ogni giorno lavorativo alle **9:15** il tray (icona nella barra dei menu) manda **una sola notifica** di riepilogo, ad esempio *"1 sollecito · 2 scadute · 3 in scadenza oggi"* con i primi task. Un task compare una volta sola, nell'ordine sollecito → scaduto → scade oggi. Se non c'è nulla da segnalare non arriva niente. Se il Mac era in stop alle 9:15, la notifica parte al risveglio (fino a 9 ore dopo) e comunque una volta sola al giorno.
+
+- Menu del tray: **Notifiche mattutine** (interruttore) e **Invia riepilogo ora** (prova).
+- Da terminale: `noted notifications` mostra le impostazioni; `noted notifications --time 08:45 --days 0-4` le cambia (0 = lunedì; anche `--disable`/`--enable`); `noted notify-test` chiede al tray di mandare subito il riepilogo.
+- La notifica compare a nome di **"Editor di script"** (è il modo che non dipende dall'installazione di Python): la prima volta controlla in *Impostazioni di Sistema › Notifiche* che sia consentita.
+- Servono il tray attivo (`noted tray-install` lo avvia al login) e i permessi di notifica di macOS.
+
+## Link (🔗)
+
+Raccoglitore di link (OneDrive, SharePoint, Google Drive, web) per cliente/progetto; gli indirizzi incollati nelle note vengono salvati da soli.
+- **Il nome è sempre in MAIUSCOLO**: alla creazione, alla modifica (✎) e quando nasce da una nota. All'aggiornamento i nomi già salvati sono stati portati in maiuscolo con una migrazione (prima c'è lo snapshot automatico del database; il maiuscolo/minuscolo originale si recupera solo da lì).
+- **Collega un link a una nota**: sulla scheda della nota, **+ link** → cerchi per nome/cliente/progetto e clicchi. Compare come chip 🔗 sulla nota (clic = apre il file, ✕ = scollega). Un link può stare su una sola nota; eliminando la nota il link resta nel raccoglitore.
+
+## Gantt: dipendenze tra task
+
+Quando un task ne blocca un altro (dipendenza impostata dalla scheda, "+ dipendenza"), il Gantt lo mostra:
+- una **freccia rossa** collega la fine del task che blocca all'inizio del task bloccato (anche tra progetti diversi, se entrambi sono visibili);
+- il task che blocca ha il **bordo rosso e 🚧**, quello bloccato un **bordo giallo tratteggiato e ⛓️**;
+- se il blocker è già completato la freccia diventa tratteggiata e sbiadita e le evidenziazioni spariscono;
+- le frecce non compaiono nella stampa.
+
+## Gantt: chiusure ufficio e festività
+
+Pulsante **🏢 Chiusure** sopra il Gantt: aggiungi un giorno o un intervallo (es. 07/12 → 08/12, "Festa"; "Chiusura natalizia") e lo elimini con ✕. Compare come **fascia grigia tratteggiata su tutti i clienti**, con il nome in verticale. Il pulsante **🇮🇹 Aggiungi festività italiane** inserisce in un colpo solo quelle nazionali dell'anno scelto (Capodanno, Epifania, Pasquetta, 25 aprile, 1 maggio, 2 giugno, Ferragosto, Ognissanti, Immacolata, Natale, Santo Stefano), senza duplicare i giorni già presenti; le feste locali (es. 7 dicembre) restano da aggiungere a mano. Valgono per tutta l'app (non per contesto) e sono salvate nel file di configurazione locale.
+
+## Gantt: periodi (frozen zone, UAT, produzione)
+
+Un periodo è una **nota normale** con tag `periodo`, **data inizio**, **scadenza** (= fine) e **cliente**, senza stato. Nel Gantt non è una barra orizzontale ma uno **sfondo verticale colorato** con il nome in alto, su tutti i progetti di quel cliente.
+- Con anche il **progetto** compilato, lo sfondo copre solo quel progetto; senza cliente vale per tutti.
+- Il colore dipende dal nome: *frozen / freeze / blocco / stop* → rosso, *UAT / test / collaudo* → giallo, *prod / go-live / rilascio* → verde, altro → blu.
+- Resta nella lista Note (e ricercabile), ma non compare in Board, Oggi o tra le righe del Gantt.
+- Esempio: `Frozen zone`, tag `periodo`, cliente `ACME`, 21/12 → 06/01.
+
+## Gantt: periodo visualizzato
+
+Le attività **completate con data precedente a oggi non compaiono** (restano quelle chiuse con scadenza oggi o futura). Di default mostra le **prossime 3 settimane** (la scelta fatta nel menu viene ricordata). Le opzioni "prossime N" **non hanno una data di inizio fissa**: partono dal task aperto più vecchio (scaduti compresi) e limitano solo la fine. Altre opzioni: prossima settimana, 2 settimane, mese, **fino all'ultima scadenza aperta** (si estende fino all'ultima data dei task non completati, max 6 mesi), anno fiscale, tutto il periodo.
+
+## Scheda Analisi: aprire ed eliminare i documenti
+
+Clic sul **nome** del documento (o sul pulsante ↗) lo apre con l'app predefinita; la casella lo seleziona per l'analisi. Il pulsante 🗑 elimina il documento: toglie l'allegato dalla nota (se c'è) e rimuove il file dalla cartella documenti. Su **Mac il file va nel Cestino** (recuperabile), altrove viene eliminato. Se lo stesso file è usato da un altro allegato, resta sul disco; se il file non si può spostare, l'allegato non viene toccato e vedi l'errore.
+
+## Task ricorrenti
+
+Scrivi la ricorrenza nella riga rapida (o clicca 🔁 su un task): `1:1 con il team ogni lunedì`, `report ogni fine mese #evogar`, `timesheet ogni venerdì`.
+Forme riconosciute: `ogni giorno`, `ogni giorno feriale`, `ogni settimana`, `ogni lunedì…domenica`, `ogni 2 settimane`, `ogni mese`, `ogni fine mese`, `ogni 3 mesi` / `ogni trimestre`, `ogni anno`.
+
+- **Quando completi il task ne nasce uno nuovo** (stato "da fare", stesso cliente/progetto/priorità/assegnatari). Vale da qualsiasi punto: stato, Board (anche trascinando in Done).
+- La scadenza segue il **calendario**, non il giorno in cui chiudi: un task settimanale chiuso con tre settimane di ritardo genera la prossima data futura, non tre scadenze arretrate. Durata (inizio→scadenza) e anticipo del sollecito si mantengono.
+- Se la ricorrenza non ha data, la scadenza è la prima occorrenza ("ogni lunedì" → il prossimo lunedì).
+- **Nel Gantt** le occorrenze future (fino a 12 mesi) compaiono **sbiadite** sulla riga del task, per vedere il ritmo della serie (con inizio e scadenza, della stessa durata). Sono solo indicative: il task vero nasce quando completi quello attuale. Servono progetto e scadenza; il periodo scelto nel Gantt decide quante se ne vedono.
+- Per fermare la serie: 🔁 → *Nessuna*, oppure elimina il task. Se riapri e richiudi lo stesso task non si creano doppioni.
+
+## Pagina cliente/progetto (🏢 Clienti)
+
+Tutto ciò che riguarda un cliente o un progetto in un posto solo: elenco a sinistra (con in ritardo, solleciti e task aperti), dettaglio a destra con attività ordinate per urgenza (da sollecitare → scadute → in scadenza → priorità alta → in corso), link, documenti, appunti recenti e completate. Da qui puoi aggiungere un'attività già dentro il progetto (`@persona !alta venerdì`) e fare domande limitate a quel progetto ("cosa abbiamo deciso?"). Si apre anche cliccando il nome di un progetto in Oggi. Cliente e progetto restano quelli scritti nelle note: non c'è nulla da creare o mantenere.
+
+## Backup automatico
+
+Ogni giorno noted crea da solo una copia di sicurezza del database in `backups/` (accanto a `notes.db`: su Mac `~/Library/Application Support/noted/backups/`):
+
+- una copia **coerente e verificata** (API di backup di SQLite + `integrity_check`), fatta all'avvio e poi controllata ogni ora; se quella di oggi esiste già non fa nulla;
+- ne conserva le **ultime 14** (`backup_keep` in `config.json`; `auto_backup_enabled: false` per disattivarlo);
+- prima di **ogni migrazione** del database ne fa una copia a parte (`noted_pre_migration_*.db`, ne tiene 3) e, se la copia fallisce, non migra;
+- stato e "Esegui ora" nel menu ⬇ in alto; avviso all'apertura se l'ultima copia è fallita o ha più di 2 giorni;
+- da terminale: `noted backup-now` e `noted backups`.
+
+**Ripristino:** le copie sono normali file `.db`. Menu ⬇ → *Importa SQLite* e scegli il file (noted salva prima una copia di quello attuale).
+
+## Inserimento rapido
+
+Nella barra in alto scrivi una riga sola; noted riconosce il resto (senza AI, istantaneo) e ti mostra l'anteprima prima di salvare. I campi che compili a mano hanno sempre la precedenza.
+
+| Scrivi | Significato |
+|---|---|
+| `#monitoring` | progetto (anche parziale; il cliente viene dedotto) |
+| `#DB/monitoring` | cliente e progetto espliciti (`#"data platform"` per i nomi con spazi) |
+| `@mario` | assegnatario |
+| `!alta` `!bassa` `!!` | priorità |
+| `domani`, `venerdì`, `15/11`, `3 dicembre`, `tra 2 settimane`, `fine mese`, `entro il 20/11`, `dal 16/11 al 20/11` | scadenza (o periodo) |
+| `/attesa` `/wip` `/bloccato` `/fatto` `/nota` | stato (`/nota` = appunto senza stato) |
+
+Una scadenza o una priorità trasformano la riga in un'attività ("da fare"); senza segnali resta un appunto.
+Esempio: `sentire Rossi per spending #monitoring @mario !alta venerdì`
+
 ## Token di accesso
 
 `noted` è pensato per un solo utente ma può essere raggiunto da altri dispositivi
@@ -221,7 +400,9 @@ Accanto all'area testo è presente il bottone 🎙 per registrare una nota a voc
 
 ### Tab Board
 
-Kanban a 7 colonne: **Inbox** · **Backlog** · **Todo** · **WIP** · **Waiting** · **Blocked** · **Done**
+Kanban a 6 colonne: **Inbox** · **Todo** · **WIP** · **Waiting** · **Blocked** · **Done**
+
+- **Done è chiusa di default**: vedi solo il contatore; col bottone ▸/▾ nell'intestazione la apri e la richiudi (la scelta è ricordata). Chiusa, puoi comunque trascinarci sopra una card per completarla.
 
 - **Inbox** raccoglie le note senza stato degli ultimi 7 giorni (non si perdono tra i giorni)
 - Click sullo stato per avanzarlo nel ciclo
@@ -244,7 +425,7 @@ Timeline visiva per pianificare progetti, organizzata sulla gerarchia **Cliente 
 - **Collegamento rapido**: nel form di creazione nota, il campo "fase" propone tutte le fasi esistenti con etichetta completa (`Progetto > [Stream >] Fase`) — niente bisogno di collegarla dopo
 - **Note con scadenza** (senza fase) appaiono come ◆ sulla riga del progetto; tooltip con contenuto, data, assegnatario; click → vai alla nota
 - **Progetti sfondo** (flag "Usa come sfondo") — visualizzati come bande colorate a tutta altezza (es. ferie, sprint, freeze); non hanno mai una sezione Stream, e la fase auto-creata alla scadenza non viene generata
-- **Avvisi at-risk** 🔴 su fasi con `end_date ≤ oggi+7gg` e note in stato `blocked`, `waiting` o `backlog`
+- **Avvisi at-risk** 🔴 su fasi con `end_date ≤ oggi+7gg` e note in stato `blocked` o `waiting`
 - **Zoom**: Giorno · Settimana · Mese · Auto (adattivo all'arco temporale)
 - Linea verticale "oggi" sempre visibile
 
@@ -408,7 +589,7 @@ noted add "task su progetto secondario" --ctx home
 | `--priority` / `-P` | `low` \| `medium` (default) \| `high` |
 | `--start` | Data inizio: `YYYY-MM-DD` |
 | `--due` / `-d` | Scadenza: `YYYY-MM-DD` |
-| `--status` / `-s` | `backlog` \| `todo` \| `discuss` \| `wip` \| `waiting` \| `blocked` \| `done` |
+| `--status` / `-s` | `todo` \| `wip` \| `waiting` \| `blocked` \| `done` |
 | `--assignee` / `-a` | Assegnatario |
 | `--ctx` / `-c` | Contesto (default: `default`) |
 
