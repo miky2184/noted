@@ -1,5 +1,9 @@
 import asyncio
 import mimetypes
+import os
+import shutil
+import sys
+import time
 from datetime import date
 from functools import partial
 from pathlib import Path
@@ -99,17 +103,86 @@ async def api_get_docs(note_id: int):
     return [doc_dict(d) for d in docs]
 
 
-@router.delete("/api/docs/{doc_id}", status_code=204)
+def _trash_dir() -> Path:
+    return Path(os.environ.get("NOTED_TRASH_DIR") or (Path.home() / ".Trash"))
+
+
+def _discard_file(fp: Path) -> str:
+    """Toglie il file dalla cartella documenti. Su macOS lo sposta nel Cestino (recuperabile da lì:
+    può essere un originale dell'utente); altrove lo elimina. Solleva OSError se non riesce.
+    Ritorna una descrizione di cosa è successo."""
+    if sys.platform != "darwin":
+        fp.unlink()
+        return "eliminato dal disco"
+    trash = _trash_dir()
+    trash.mkdir(parents=True, exist_ok=True)
+    dest = trash / fp.name
+    if dest.exists():
+        dest = trash / f"{fp.stem} {time.strftime('%H.%M.%S')}{fp.suffix}"
+    shutil.move(str(fp), str(dest))
+    return "spostato nel Cestino"
+
+
+# Va dichiarato PRIMA di /api/docs/{doc_id}: altrimenti "by-path" verrebbe letto come un id.
+@router.delete("/api/docs/by-path")
+async def api_delete_doc_by_path(rel_path: str):
+    """Elimina un file trovato nella cartella documenti (non allegato a nessuna nota).
+    Se per quel percorso esistono anche allegati, vengono tolti anch'essi (il file non c'è più)."""
+    from db.config import get_doc_root
+    fp = _safe_doc_path(Path(get_doc_root()).expanduser(), rel_path)
+    if not fp.is_file():
+        raise HTTPException(status_code=404, detail="File non trovato sul disco")
+    try:
+        result = _discard_file(fp)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Impossibile rimuovere il file: {exc}") from exc
+    with get_session() as session:
+        for d in session.exec(select(Document).where(Document.rel_path == rel_path)).all():
+            session.delete(d)
+        session.commit()
+    return {"file_removed": True, "detail": result}
+
+
+@router.delete("/api/docs/{doc_id}")
 async def api_delete_doc(doc_id: int, remove_file: bool = False):
+    """Elimina l'allegato. Con remove_file toglie anche il file dalla cartella documenti (su Mac:
+    Cestino) — salvo che un altro allegato punti allo stesso file. Prima il file, poi il record:
+    se il file non si può rimuovere l'allegato resta e l'errore è esplicito."""
     from db.config import get_doc_root
     with get_session() as session:
-        doc = crud.delete_document(session, doc_id)
-    if not doc:
-        raise HTTPException(status_code=404)
+        doc = session.get(Document, doc_id)
+        if not doc:
+            raise HTTPException(status_code=404)
+        shared = session.exec(select(Document).where(Document.rel_path == doc.rel_path, Document.id != doc_id)).first()
+        rel_path = doc.rel_path
+    file_removed, detail = False, "file non toccato"
     if remove_file:
-        fp = _safe_doc_path(Path(get_doc_root()).expanduser(), doc.rel_path)
-        if fp.is_file():
-            fp.unlink()
+        fp = _safe_doc_path(Path(get_doc_root()).expanduser(), rel_path)
+        if shared:
+            detail = "il file è usato anche da un altro allegato: è rimasto sul disco"
+        elif not fp.is_file():
+            detail = "il file non era più sul disco"
+        else:
+            try:
+                detail = _discard_file(fp)
+                file_removed = True
+            except OSError as exc:
+                raise HTTPException(status_code=500, detail=f"Impossibile rimuovere il file: {exc}") from exc
+    with get_session() as session:
+        crud.delete_document(session, doc_id)
+    return {"file_removed": file_removed, "detail": detail}
+
+
+@router.post("/api/docs/open-path")
+async def api_open_doc_path(body: dict):
+    """Apre con l'app predefinita un file della cartella documenti indicato dal suo percorso relativo
+    (per i file trovati nella cartella, che non hanno un allegato)."""
+    from db.config import get_doc_root
+    fp = _safe_doc_path(Path(get_doc_root()).expanduser(), str(body.get("rel_path", "")))
+    if not fp.is_file():
+        raise HTTPException(status_code=404, detail="File non trovato sul disco")
+    open_path(fp)
+    return {"ok": True}
 
 
 @router.post("/api/docs/{doc_id}/open")
@@ -237,7 +310,7 @@ Rispondi con questo JSON (tutti i campi obbligatori):
       "project": "NOME_PROGETTO oppure null",
       "tags": "tag1,tag2 oppure null",
       "priority": "low|medium|high",
-      "status": "todo|backlog|wip|null"
+      "status": "todo|wip|null"
     }},
     {{
       "type": "milestone",

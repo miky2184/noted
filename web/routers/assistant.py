@@ -7,13 +7,13 @@ import asyncio
 import re
 from datetime import date, timedelta
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from ai import llm
 from db import crud
 from db.engine import get_session
-from web.deps import doc_dict, get_ctx, note_dict
+from web.deps import doc_dict, get_ctx, link_chip as _link_chip, note_dict
 
 router = APIRouter()
 
@@ -26,10 +26,11 @@ async def api_overview(request: Request):
     ctx = get_ctx(request)
     with get_session() as session:
         data = crud.get_overview(session, ctx=ctx)
-        groups = {k: data[k] for k in ("wip", "waiting", "stale", "recent")}
+        groups = {k: data[k] for k in ("followups", "wip", "waiting", "stale", "recent")}
         ids = [n.id for notes in groups.values() for n in notes]
         deps = crud.get_deps_bulk(session, ids, ctx=ctx)
         docs_map = crud.get_docs_bulk(session, ids)
+        links_map = crud.get_links_bulk(session, ids)
 
         def _enrich(n):
             d = note_dict(n)
@@ -37,12 +38,15 @@ async def api_overview(request: Request):
             d["blockers"] = nd.get("blocker_notes", [])
             d["blocking"] = nd.get("blocking_notes", [])
             d["docs"] = [doc_dict(doc) for doc in docs_map.get(n.id, [])]
+            d["links"] = [_link_chip(l) for l in links_map.get(n.id, [])]
             return d
 
         out = {k: [_enrich(n) for n in notes] for k, notes in groups.items()}
     out.update({
         "inbox_count": data["inbox_count"],
         "open_count": data["open_count"],
+        "stale_count": data["stale_count"],
+        "absent": data["absent"],
         "projects": [{"name": p, "open": c} for p, c in data["projects"]],
     })
     return out
@@ -66,6 +70,9 @@ Domanda: {question}"""
 
 class AskRequest(BaseModel):
     question: str
+    # opzionali: limita la domanda a un cliente e/o progetto (pagina cliente/progetto)
+    cliente: str | None = None
+    project: str | None = None
 
 
 _TASK_INTENT = re.compile(
@@ -98,6 +105,9 @@ def _format_priorities(tasks) -> str:
             days = (n.due_date - today).days
             when = "oggi" if days == 0 else (f"{-days} gg fa" if days < 0 else (f"tra {days} gg" if days <= 7 else n.due_date.strftime("%d/%m")))
             extra.append(f"scad. {when}")
+        if n.followup_date:
+            fd = (n.followup_date - today).days
+            extra.append("sollecito oggi" if fd == 0 else f"sollecito scaduto da {-fd} gg" if fd < 0 else f"sollecito tra {fd} gg")
         if n.status in ("waiting", "blocked"):
             extra.append("⏳ in attesa" if n.status == "waiting" else "🚫 bloccato")
         lines.append(f"- {text}" + (f" — _{' · '.join(extra)}_" if extra else ""))
@@ -120,7 +130,7 @@ def _time_window(question: str) -> tuple[date, date] | None:
     return None
 
 
-def _format_source(n) -> str:
+def _format_source(n, updates=None) -> str:
     meta = [n.created_at.strftime("%d/%m/%Y")]
     if n.cliente:
         meta.append(f"cliente:{n.cliente}")
@@ -132,7 +142,11 @@ def _format_source(n) -> str:
         meta.append(f"priorità:{n.priority}")
     if n.due_date:
         meta.append(f"scadenza:{n.due_date}")
-    return f"[N{n.id}] ({', '.join(meta)})\n{n.content[:MAX_SOURCE_CHARS]}"
+    body = f"[N{n.id}] ({', '.join(meta)})\n{n.content[:MAX_SOURCE_CHARS]}"
+    if updates:      # dal più recente: lo stato "vero" del task sta spesso negli aggiornamenti
+        body += "\nAggiornamenti (dal più recente):\n" + "\n".join(
+            f"- [{u.created_at.strftime('%d/%m')}] {u.content[:300]}" for u in updates)
+    return body
 
 
 @router.post("/api/ask")
@@ -143,12 +157,14 @@ async def api_ask(request: Request, body: AskRequest):
         raise HTTPException(status_code=400, detail="Domanda vuota")
 
     with get_session() as session:
-        notes = crud.search_notes_any(session, question, ctx=ctx, limit=MAX_SOURCES)
+        notes = crud.search_notes_any(session, question, ctx=ctx, limit=MAX_SOURCES,
+                                      cliente=body.cliente, project=body.project)
         # Domande su priorità/scadenze/cose da fare: la risposta sta nello stato
         # dei task aperti, non nel testo delle note — li mettiamo in testa.
         planning = bool(_TASK_INTENT.search(question)) and not _PAST_INTENT.search(question)
         if planning:
-            tasks = crud.get_priority_tasks(session, ctx=ctx, limit=30)
+            tasks = crud.get_priority_tasks(session, ctx=ctx, limit=30,
+                                            cliente=body.cliente, project=body.project)
             return {"answer": _format_priorities(tasks), "mode": "tasks",
                     "sources": [note_dict(n) for n in tasks]}
         # "oggi" in una domanda di pianificazione è l'orizzonte, non il giorno di
@@ -156,12 +172,14 @@ async def api_ask(request: Request, body: AskRequest):
         window = None if planning else _time_window(question)
         if window:
             seen = {n.id for n in notes}
-            for n in crud.get_notes_between(session, window[0], window[1], ctx=ctx, limit=MAX_SOURCES):
+            for n in crud.get_notes_between(session, window[0], window[1], ctx=ctx, limit=MAX_SOURCES,
+                                           cliente=body.cliente, project=body.project):
                 if n.id not in seen:
                     notes.append(n)
         notes = notes[:MAX_SOURCES]
         sources = [note_dict(n) for n in notes]
-        prompt = _ASK_PROMPT.format(sources="\n\n".join(_format_source(n) for n in notes),
+        ups = crud.get_updates_bulk(session, [n.id for n in notes], per_note=4)
+        prompt = _ASK_PROMPT.format(sources="\n\n".join(_format_source(n, ups.get(n.id)) for n in notes),
                                     question=question, today=date.today().strftime("%d/%m/%Y")) if notes else None
 
     if not prompt:
@@ -229,3 +247,75 @@ async def api_extract_tasks(note_id: int, request: Request):
     except llm.LLMError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     return {"tasks": _clean_tasks(data), "cliente": cliente, "project": project}
+
+
+# ── Meeting: organizza appunti disordinati (AI locale, solo proposta) ──────────
+
+_STRUCTURE_PROMPT = """Ti viene dato il testo disordinato degli appunti di un meeting di lavoro. Riorganizzalo.
+
+Testo:
+{text}
+
+Regole:
+- Usa SOLO ciò che è scritto nel testo: non inventare partecipanti, decisioni o azioni.
+- "participants": nomi di persone presenti, se indicati; altrimenti [].
+- "decisions": decisioni prese esplicitamente (frasi brevi); altrimenti [].
+- "actions": cose da fare esplicitamente citate (frasi brevi all'infinito; se il testo indica chi o entro quando, mantienilo nella frase); altrimenti [].
+- "notes": gli appunti restanti, in ordine, chiari e concisi, nella lingua del testo.
+- Se non sei sicuro che qualcosa sia una decisione o un'azione, lascialo in "notes".
+
+Rispondi SOLO con JSON valido: {{"participants": [], "decisions": [], "actions": [], "notes": ""}}"""
+
+
+class StructureRequest(BaseModel):
+    text: str
+
+
+def _as_list(v) -> list[str]:
+    if not isinstance(v, list):
+        return []
+    return [" ".join(str(x).split()) for x in v if str(x).strip()][:30]
+
+
+@router.post("/api/meeting/structure")
+async def api_meeting_structure(body: StructureRequest):
+    """Propone una divisione in partecipanti/decisioni/azioni/appunti. Non salva nulla:
+    l'utente rivede il risultato nel modulo prima di salvare."""
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Testo vuoto")
+    prompt = _STRUCTURE_PROMPT.format(text=text[:12000])
+    try:
+        loop = asyncio.get_event_loop()
+        data = await loop.run_in_executor(
+            None, lambda: llm.generate_json(prompt, num_predict=1200, num_ctx=llm.ctx_for(prompt, 1200)))
+    except llm.LLMError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {
+        "participants": _as_list(data.get("participants")),
+        "decisions": _as_list(data.get("decisions")),
+        "actions": _as_list(data.get("actions")),
+        "notes": str(data.get("notes") or "").strip(),
+    }
+
+
+# ── Pulizia dei task fermi: la vista mostra, l'utente decide ───────────────────
+
+@router.get("/api/stale")
+async def api_stale(request: Request, days: int = Query(7, ge=1, le=365)):
+    """Task aperti non toccati da `days` giorni (esclusi quelli con un sollecito futuro). Sola lettura."""
+    ctx = get_ctx(request)
+    with get_session() as session:
+        rows = crud.get_stale_tasks(session, ctx, days)
+        return [{**note_dict(n), "idle_days": idle} for n, idle in rows]
+
+
+@router.post("/api/notes/{note_id}/touch")
+async def api_touch_note(note_id: int, request: Request):
+    """"Ancora attivo": il task esce dalla lista dei fermi per altri 7 giorni, nient'altro cambia."""
+    ctx = get_ctx(request)
+    with get_session() as session:
+        note = crud.touch_note(session, note_id, ctx)
+        if not note:
+            raise HTTPException(status_code=404, detail="Nota non trovata")
+        return note_dict(note)

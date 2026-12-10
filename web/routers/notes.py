@@ -4,9 +4,9 @@ from datetime import date
 from typing import Literal, Optional, List
 
 from db.engine import get_session
-from db import crud
+from db import crud, recurrence
 from db.models import PRIORITIES, STATUSES
-from web.deps import note_dict, doc_dict, get_ctx
+from web.deps import note_dict, doc_dict, get_ctx, link_chip as _link_chip
 
 Priority = Literal[*PRIORITIES]
 # "" is a valid wire value for NoteUpdate: it means "clear the field" (see
@@ -38,6 +38,7 @@ async def api_notes(
         note_ids = [n.id for n in notes]
         deps = crud.get_deps_bulk(session, note_ids, ctx=ctx)
         docs_map = crud.get_docs_bulk(session, note_ids)
+        links_map = crud.get_links_bulk(session, note_ids)
     result = []
     for n in notes:
         d = note_dict(n)
@@ -45,8 +46,27 @@ async def api_notes(
         d["blockers"] = nd.get("blocker_notes", [])
         d["blocking"] = nd.get("blocking_notes", [])
         d["docs"] = [doc_dict(doc) for doc in docs_map.get(n.id, [])]
+        d["links"] = [_link_chip(l) for l in links_map.get(n.id, [])]
         result.append(d)
     return result
+
+
+def _absence_warnings(session, ctx: str, note) -> list[str]:
+    """Avvisi del Team: un assegnatario è assente nel giorno di scadenza o di inizio del task?"""
+    from db import team
+    if not note.assignee or note.status == "done":
+        return []
+    names = [a.strip() for a in note.assignee.replace("@", "").split(",") if a.strip()]
+    return team.absence_warnings(session, ctx, names, [note.due_date, note.start_date])
+
+
+def _clean_rule(rule: Optional[str]) -> Optional[str]:
+    """None/"" = nessuna regola; altrimenti deve essere una regola valida (v. db/recurrence.py)."""
+    if not rule:
+        return None
+    if not recurrence.is_valid(rule):
+        raise HTTPException(status_code=400, detail="Ricorrenza non valida")
+    return rule
 
 
 def _sync_links(session, note) -> None:
@@ -67,6 +87,9 @@ class NoteCreate(BaseModel):
     priority: Optional[Priority] = "medium"
     start_date: Optional[str] = None
     due_date: Optional[str] = None
+    followup_date: Optional[str] = None
+    recurrence: Optional[str] = None
+    created_on: Optional[str] = None     # giorno di una nota registrata a posteriori (YYYY-MM-DD)
     status: Optional[Status] = None
     assignee: Optional[str] = None
     milestone_id: Optional[int] = None
@@ -78,17 +101,27 @@ async def api_add_note(request: Request, body: NoteCreate):
     ctx = get_ctx(request)
     start = date.fromisoformat(body.start_date) if body.start_date else None
     due = date.fromisoformat(body.due_date) if body.due_date else None
+    rule = _clean_rule(body.recurrence)
+    if rule and not due:
+        due = recurrence.first_occurrence(rule, date.today())     # "ogni lunedì" → il primo lunedì
     with get_session() as session:
         note = crud.add_note(
             session, content=body.content, tags=body.tags or "",
             cliente=body.cliente or None,
             project=body.project, priority=body.priority or "medium",
             start_date=start, due_date=due,
+            followup_date=date.fromisoformat(body.followup_date) if body.followup_date else None,
+            recurrence=rule,
+            created_on=date.fromisoformat(body.created_on) if body.created_on else None,
             status=body.status or None, assignee=body.assignee or None, ctx=ctx,
             milestone_id=body.milestone_id, stream_id=body.stream_id,
         )
         _sync_links(session, note)
-    return note_dict(note)
+        warnings = _absence_warnings(session, ctx, note)
+    out = note_dict(note)
+    if warnings:
+        out["warnings"] = warnings
+    return out
 
 
 class NoteUpdate(BaseModel):
@@ -99,6 +132,8 @@ class NoteUpdate(BaseModel):
     priority: Optional[Priority] = None
     start_date: Optional[str] = None
     due_date: Optional[str] = None
+    followup_date: Optional[str] = None
+    recurrence: Optional[str] = None          # "" = togli la ricorrenza
     status: Optional[StatusOrClear] = None
     assignee: Optional[str] = None
     milestone_id: Optional[int] = None
@@ -112,6 +147,8 @@ async def api_update_note(note_id: int, body: NoteUpdate, request: Request):
     ctx = get_ctx(request)
     start = date.fromisoformat(body.start_date) if body.start_date else None
     due = date.fromisoformat(body.due_date) if body.due_date else None
+    rule = _clean_rule(body.recurrence)
+    spawned: list = []
     with get_session() as session:
         note = crud.edit_note(
             session, note_id,
@@ -125,6 +162,11 @@ async def api_update_note(note_id: int, body: NoteUpdate, request: Request):
             clear_start=body.start_date == "",
             due_date=due,
             clear_due=body.due_date == "",
+            followup_date=date.fromisoformat(body.followup_date) if body.followup_date else None,
+            clear_followup=body.followup_date == "",
+            recurrence=rule,
+            clear_recurrence=body.recurrence == "",
+            spawned=spawned,
             status=body.status,
             clear_status=body.status == "",
             assignee=body.assignee,
@@ -137,9 +179,17 @@ async def api_update_note(note_id: int, body: NoteUpdate, request: Request):
         )
         if note and body.content is not None:
             _sync_links(session, note)
+        # avviso se un assegnatario è assente nel giorno di scadenza/inizio (solo se si è toccato qualcosa di rilevante)
+        warnings = (_absence_warnings(session, ctx, note)
+                    if note and (body.assignee is not None or body.due_date or body.start_date) else [])
     if not note:
         raise HTTPException(status_code=404, detail="Nota non trovata")
-    return note_dict(note)
+    out = note_dict(note)
+    if warnings:
+        out["warnings"] = warnings
+    if spawned:      # task ricorrente completato: il frontend mostra "prossima: …"
+        out["next_occurrence"] = note_dict(spawned[0])
+    return out
 
 
 @router.get("/api/search")
@@ -150,6 +200,15 @@ async def api_search(request: Request, q: str = Query(""), limit: int = Query(20
     with get_session() as session:
         notes = crud.search_notes(session, query=q.strip(), ctx=ctx, limit=limit)
     return [note_dict(n) for n in notes]
+
+
+@router.get("/api/search/all")
+async def api_search_all(request: Request, q: str = Query(""), limit: int = Query(40, ge=1, le=100)):
+    """Ricerca globale (campo "Cerca" nella barra): note di ogni giorno e stato, aggiornamenti e meeting."""
+    from db import search
+    ctx = get_ctx(request)
+    with get_session() as session:
+        return search.search_everything(session, q, ctx=ctx, limit=limit)
 
 
 @router.get("/api/notes/due")
@@ -210,6 +269,7 @@ async def api_today_activity(request: Request, include_done: bool = Query(False)
         note_ids = [n.id for n in all_notes]
         deps = crud.get_deps_bulk(session, note_ids, ctx=ctx)
         docs_map = crud.get_docs_bulk(session, note_ids)
+        links_map = crud.get_links_bulk(session, note_ids)
 
         def _enrich(n):
             d = note_dict(n)
@@ -217,6 +277,7 @@ async def api_today_activity(request: Request, include_done: bool = Query(False)
             d["blockers"] = nd.get("blocker_notes", [])
             d["blocking"] = nd.get("blocking_notes", [])
             d["docs"] = [doc_dict(doc) for doc in docs_map.get(n.id, [])]
+            d["links"] = [_link_chip(l) for l in links_map.get(n.id, [])]
             return d
 
         return {key: [_enrich(n) for n in notes] for key, notes in buckets.items()}
@@ -243,8 +304,12 @@ async def api_move_note(note_id: int, body: MoveNote, request: Request):
         note = session.get(NoteModel, note_id)
         if not note or note.context != ctx:
             raise HTTPException(status_code=404, detail="Nota non trovata")
+        was_done = note.status == "done"
         if body.status is not None:
+            if body.status != "inbox" and body.status not in STATUSES:
+                raise HTTPException(status_code=400, detail="Stato non valido")
             note.status = body.status if body.status != "inbox" else None
+        crud.track_completion(note, "done" if was_done else None)
         for i, nid in enumerate(body.column_ids):
             n = session.get(NoteModel, nid)
             if n and n.context == ctx:
@@ -252,6 +317,9 @@ async def api_move_note(note_id: int, body: MoveNote, request: Request):
                 session.add(n)
         session.add(note)
         session.commit()
+        if note.status == "done" and not was_done:       # trascinato in Done: se ricorrente nasce il successivo
+            session.refresh(note)
+            crud.spawn_next_occurrence(session, note)
 
 
 @router.get("/api/notes/{note_id}/deps")
@@ -332,7 +400,7 @@ async def api_board(
                                      no_project=no_project, no_cliente=no_cliente, no_tag=no_tag,
                                      milestone_id=milestone_id, stream_id=stream_id,
                                      ctx=ctx)
-    result = {"inbox": [], "backlog": [], "todo": [], "discuss": [], "wip": [], "waiting": [], "blocked": [], "done": []}
+    result = {"inbox": [], "todo": [], "wip": [], "waiting": [], "blocked": [], "done": []}
     for n in inbox:
         result["inbox"].append(note_dict(n))
     for n in notes:
@@ -340,3 +408,72 @@ async def api_board(
         if key:
             result[key].append(note_dict(n))
     return result
+
+
+# ── Aggiornamenti datati su un task ────────────────────────────────────────────
+
+class UpdateBody(BaseModel):
+    content: str
+
+
+def _update_dict(u) -> dict:
+    return {"id": u.id, "note_id": u.note_id, "content": u.content, "created_at": u.created_at.isoformat()}
+
+
+@router.get("/api/notes/{note_id}/updates")
+async def api_get_updates(note_id: int, request: Request):
+    ctx = get_ctx(request)
+    with get_session() as session:
+        if not crud.get_note_for_ctx(session, note_id, ctx=ctx):
+            raise HTTPException(status_code=404, detail="Nota non trovata")
+        return [_update_dict(u) for u in crud.get_updates(session, note_id)]
+
+
+@router.post("/api/notes/{note_id}/updates", status_code=201)
+async def api_add_update(note_id: int, body: UpdateBody, request: Request):
+    """Aggiunge un aggiornamento. Comandi espliciti nel testo (`/wip`, `sollecito 18/11`)
+    cambiano anche stato/sollecito del task nello stesso gesto."""
+    from web.services.quick_add import parse_update
+    ctx = get_ctx(request)
+    text = body.content.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Aggiornamento vuoto")
+    parsed = parse_update(text, date.today())
+    spawned: list = []
+    with get_session() as session:
+        note = crud.get_note_for_ctx(session, note_id, ctx=ctx)
+        if not note:
+            raise HTTPException(status_code=404, detail="Nota non trovata")
+        if parsed["status"] or parsed["followup_date"]:
+            crud.edit_note(session, note_id, status=parsed["status"],
+                           followup_date=date.fromisoformat(parsed["followup_date"]) if parsed["followup_date"] else None,
+                           spawned=spawned, ctx=ctx)
+            note = crud.get_note_for_ctx(session, note_id, ctx=ctx)
+        next_occ = note_dict(spawned[0]) if spawned else None      # prima che la sessione si chiuda
+        upd = crud.add_update(session, note, parsed["content"])
+        out = {"update": _update_dict(upd), "note": note_dict(note), "changes": parsed["changes"]}
+    if next_occ:
+        out["next_occurrence"] = next_occ
+    return out
+
+
+@router.patch("/api/updates/{update_id}")
+async def api_edit_update(update_id: int, body: UpdateBody, request: Request):
+    ctx = get_ctx(request)
+    if not body.content.strip():
+        raise HTTPException(status_code=400, detail="Aggiornamento vuoto")
+    with get_session() as session:
+        note = crud.edit_update(session, update_id, ctx, body.content)
+        if not note:
+            raise HTTPException(status_code=404, detail="Aggiornamento non trovato")
+        return note_dict(note)
+
+
+@router.delete("/api/updates/{update_id}")
+async def api_delete_update(update_id: int, request: Request):
+    ctx = get_ctx(request)
+    with get_session() as session:
+        note = crud.delete_update(session, update_id, ctx)
+        if not note:
+            raise HTTPException(status_code=404, detail="Aggiornamento non trovato")
+        return note_dict(note)

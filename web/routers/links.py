@@ -38,6 +38,7 @@ class LinkCreate(BaseModel):
 
 
 class LinkUpdate(BaseModel):
+    note_id: Optional[int] = None      # presente (anche null) = collega/scollega dalla nota
     url: Optional[str] = None
     title: Optional[str] = None
     cliente: Optional[str] = None
@@ -71,9 +72,10 @@ async def api_update_link(link_id: int, request: Request, body: LinkUpdate):
     url = _clean_url(body.url) if body.url is not None else None
     with get_session() as session:
         link = crud.edit_link(session, link_id, ctx, url=url, title=body.title,
-                              cliente=body.cliente, project=body.project)
+                              cliente=body.cliente, project=body.project,
+                              set_note="note_id" in body.model_fields_set, note_id=body.note_id)
     if not link:
-        raise HTTPException(status_code=404, detail="Link non trovato")
+        raise HTTPException(status_code=404, detail="Link o nota non trovati")
     return link_dict(link)
 
 

@@ -75,16 +75,6 @@ class ClientUpdate(BaseModel):
 class ProjectClientAssign(BaseModel):
     client_id: Optional[int] = None
 
-class AbsenceCreate(BaseModel):
-    person: str
-    start_date: str
-    end_date: str
-    color: Optional[str] = None
-
-class AbsenceColorUpdate(BaseModel):
-    color: Optional[str] = None
-
-
 def _parse_date(value: str, field: str) -> date:
     try:
         return date.fromisoformat(value)
@@ -126,6 +116,36 @@ def _get_phase_or_404(session, phase_id: int, ctx: str):
     if not phase or not stream or not project or project.context != ctx:
         raise HTTPException(status_code=404, detail="Fase non trovata")
     return phase
+
+class ClosureCreate(BaseModel):
+    start_date: str
+    end_date: Optional[str] = None
+    label: Optional[str] = None
+
+
+@router.post("/api/gantt/closures", status_code=201)
+async def api_add_closure(body: ClosureCreate):
+    from db import config
+    try:
+        return config.add_closure(body.start_date, body.end_date, body.label)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/gantt/closures/italian-holidays")
+async def api_add_italian_holidays(year: int):
+    from db import config
+    if not 2000 <= year <= 2100:
+        raise HTTPException(status_code=400, detail="Anno non valido")
+    return {"added": config.add_italian_holidays(year)}
+
+
+@router.delete("/api/gantt/closures/{closure_id}", status_code=204)
+async def api_delete_closure(closure_id: str):
+    from db import config
+    if not config.remove_closure(closure_id):
+        raise HTTPException(status_code=404, detail="Chiusura non trovata")
+
 
 @router.get("/api/gantt")
 async def api_gantt(request: Request):
@@ -390,48 +410,3 @@ async def api_assign_project_client(project_id: int, body: ProjectClientAssign, 
     return {"id": p.id, "client_id": p.client_id}
 
 
-# ── Assenze ──────────────────────────────────────────────────────────────────
-
-@router.get("/api/gantt/absences")
-async def api_get_absences(request: Request):
-    ctx = get_ctx(request)
-    with get_session() as session:
-        absences = crud.get_absences(session, ctx=ctx)
-        return [{"id": a.id, "person": a.person,
-                 "start_date": str(a.start_date), "end_date": str(a.end_date), "color": a.color}
-                for a in absences]
-
-@router.post("/api/gantt/absences", status_code=201)
-async def api_add_absence(body: AbsenceCreate, request: Request):
-    ctx = get_ctx(request)
-    start = _parse_date(body.start_date, "start_date")
-    end = _parse_date(body.end_date, "end_date")
-    _ensure_date_order(start, end)
-    person = body.person.strip()
-    if not person:
-        raise HTTPException(status_code=400, detail="Nome persona obbligatorio")
-    color = _validate_color(body.color)
-    with get_session() as session:
-        a = crud.add_absence(session, person=person, start_date=start, end_date=end, ctx=ctx, color=color)
-        return {"id": a.id, "person": a.person, "start_date": str(a.start_date), "end_date": str(a.end_date), "color": a.color}
-
-@router.patch("/api/gantt/absences/{absence_id}")
-async def api_edit_absence_color(absence_id: int, body: AbsenceColorUpdate, request: Request):
-    ctx = get_ctx(request)
-    color = _validate_color(body.color)
-    with get_session() as session:
-        a = session.get(crud.Absence, absence_id)
-        if not a or a.context != ctx:
-            raise HTTPException(status_code=404, detail="Assenza non trovata")
-        a = crud.edit_absence_color(session, absence_id, color)
-        return {"id": a.id, "person": a.person, "start_date": str(a.start_date), "end_date": str(a.end_date), "color": a.color}
-
-@router.delete("/api/gantt/absences/{absence_id}", status_code=204)
-async def api_delete_absence(absence_id: int, request: Request):
-    ctx = get_ctx(request)
-    with get_session() as session:
-        a = session.get(crud.Absence, absence_id)
-        if not a or a.context != ctx:
-            raise HTTPException(status_code=404, detail="Assenza non trovata")
-        ok = crud.delete_absence(session, absence_id)
-    if not ok: raise HTTPException(status_code=404, detail="Assenza non trovata")

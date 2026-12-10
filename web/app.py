@@ -12,7 +12,7 @@ from db import crud
 from db.engine import get_session, init_db
 from web.auth import token_auth_middleware
 from web.deps import get_ctx, templates
-from web.routers import assistant, backup, links, contexts, docs, editor, gantt, notes, recaps, settings, voice, ollama, version
+from web.routers import assistant, backup, hub, links, meetings, quick, team, contexts, docs, editor, gantt, notes, recaps, settings, voice, ollama, version
 from web.services.scheduler_service import lifespan
 
 
@@ -51,6 +51,10 @@ app.include_router(editor.router)
 app.include_router(version.router)
 app.include_router(assistant.router)
 app.include_router(links.router)
+app.include_router(quick.router)
+app.include_router(hub.router)
+app.include_router(meetings.router)
+app.include_router(team.router)
 
 
 @app.get("/", response_class=HTMLResponse)

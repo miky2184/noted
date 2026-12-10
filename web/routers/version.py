@@ -13,21 +13,13 @@ _CHECK_INTERVAL_HOURS = 6
 
 
 def _load_config() -> dict:
-    from db.config import _config_path
-    p = _config_path()
-    if p.exists():
-        try:
-            return json.loads(p.read_text())
-        except Exception:
-            pass
-    return {}
+    from db.config import _load
+    return _load()
 
 
 def _save_config(data: dict) -> None:
-    from db.config import _config_path
-    p = _config_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, indent=2))
+    from db.config import _save
+    _save(data)
 
 
 def _parse_version(v: str) -> tuple:

@@ -14,6 +14,9 @@ router = APIRouter()
 class ExportRequest(BaseModel):
     content: str          # markdown text
     filename: str = ""    # optional filename hint (without extension)
+    # "Invio = a capo": ogni riga andata a capo resta una riga a capo (<br>) invece di fondersi nel paragrafo
+    # (Markdown standard). Attiva di default: è anche ciò che faceva già l'esportazione PDF.
+    breaks: bool = True
 
 
 def _doc_root() -> Path:
@@ -31,7 +34,28 @@ def _safe_name(hint: str, ext: str) -> str:
 
 # ── DOCX ──────────────────────────────────────────────────────────────────────
 
-def _md_to_docx(content: str, out_path: Path) -> None:
+_LIST_RE = re.compile(r'^([-*+] |\d+\. )')
+_HR_RE = re.compile(r'^[-*_]{3,}$')
+
+
+def _is_table_start(lines: list[str], i: int) -> bool:
+    return '|' in lines[i] and i + 1 < len(lines) and bool(re.match(r'^[\|\s\-:]+$', lines[i + 1]))
+
+
+def _is_plain_line(lines: list[str], i: int) -> bool:
+    """Riga di testo normale: non vuota e non l'inizio di un altro blocco (titolo, lista, citazione, codice, tabella, linea)."""
+    line = lines[i]
+    if not line.strip() or line.startswith(('```', '#', '> ')):
+        return False
+    if _LIST_RE.match(line) or _HR_RE.match(line.strip()):
+        return False
+    # righe di tabella: con la barra iniziale, separatrici (|---|---|) o intestazione seguita dalla separatrice
+    if line.lstrip().startswith('|') or re.match(r'^[\|\s\-:]+$', line) or _is_table_start(lines, i):
+        return False
+    return True
+
+
+def _md_to_docx(content: str, out_path: Path, breaks: bool = True) -> None:
     from docx import Document
     from docx.shared import Pt, RGBColor
     from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -121,10 +145,18 @@ def _md_to_docx(content: str, out_path: Path) -> None:
         elif line.strip() == '':
             pass  # natural paragraph break
 
-        # Normal paragraph
+        # Normal paragraph: le righe consecutive formano UN paragrafo; con "Invio = a capo" ogni riga
+        # è separata da un a-capo (<br>), altrimenti — come in Markdown standard — da uno spazio.
         else:
+            para = [line]
+            while i + 1 < len(lines) and _is_plain_line(lines, i + 1):
+                i += 1
+                para.append(lines[i])
             p = doc.add_paragraph()
-            _add_inline(p, line)
+            for k, text_line in enumerate(para):
+                if k:
+                    p.add_run().add_break() if breaks else p.add_run(' ')
+                _add_inline(p, text_line.strip())
 
         i += 1
 
@@ -180,7 +212,7 @@ strong { color: #1a1a2e; }
 @media print { body { margin: 1cm; } }
 """
 
-def _md_to_print_html(content: str) -> str:
+def _md_to_print_html(content: str, breaks: bool = True) -> str:
     import html
     import markdown as md_lib
     # Escape raw HTML in the source *before* running it through markdown, so
@@ -189,7 +221,7 @@ def _md_to_print_html(content: str) -> str:
     # markdown syntax (**bold**, # heading, ```code```, ...) is untouched by
     # html.escape since it only targets & < > " '.
     safe_content = html.escape(content)
-    html_body = md_lib.markdown(safe_content, extensions=['tables', 'fenced_code', 'nl2br'])
+    html_body = md_lib.markdown(safe_content, extensions=['tables', 'fenced_code'] + (['nl2br'] if breaks else []))
     return (
         f"<!DOCTYPE html><html><head><meta charset='utf-8'>"
         f"<style>{_PRINT_CSS}</style></head><body>{html_body}"
@@ -205,7 +237,7 @@ async def api_export_docx(body: ExportRequest):
     name = _safe_name(body.filename, "docx")
     out = _doc_root() / name
     try:
-        _md_to_docx(body.content, out)
+        _md_to_docx(body.content, out, body.breaks)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     return FileResponse(str(out), filename=name,
@@ -220,18 +252,37 @@ async def api_export_pdf(body: ExportRequest):
         raise HTTPException(status_code=501, detail="Installa: pip install markdown")
     try:
         from fastapi.responses import HTMLResponse
-        html = _md_to_print_html(body.content)
+        html = _md_to_print_html(body.content, body.breaks)
         return HTMLResponse(content=html)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+def _with_hard_breaks(md: str) -> str:
+    """Con "Invio = a capo", il Markdown esportato mantiene gli a-capo anche negli altri lettori (GitHub, Obsidian…),
+    che altrimenti li fonderebbero: due spazi a fine riga ("hard break"). Solo tra righe di testo normale: titoli, liste,
+    tabelle e blocchi di codice restano intatti."""
+    lines = md.split('\n')
+    out, in_fence = [], False
+    for i, line in enumerate(lines):
+        if line.startswith('```'):
+            in_fence = not in_fence
+            out.append(line)
+            continue
+        if (not in_fence and i + 1 < len(lines) and _is_plain_line(lines, i) and _is_plain_line(lines, i + 1)
+                and not line.endswith('  ')):
+            line = line.rstrip() + '  '
+        out.append(line)
+    return '\n'.join(out)
 
 
 @router.post("/api/editor/export/md")
 async def api_export_md(body: ExportRequest):
     from fastapi.responses import Response
     name = _safe_name(body.filename, "md")
+    text = _with_hard_breaks(body.content) if body.breaks else body.content
     return Response(
-        content=body.content.encode("utf-8"),
+        content=text.encode("utf-8"),
         media_type="text/markdown",
         headers={"Content-Disposition": f'attachment; filename="{name}"'},
     )

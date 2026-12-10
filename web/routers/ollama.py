@@ -5,6 +5,8 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ValidationError, field_validator
 
+from db.models import LEGACY_STATUSES
+
 router = APIRouter()
 
 _ENHANCE_PROMPT = """You are a work note assistant. Given this JSON payload, do two things:
@@ -17,7 +19,7 @@ Rules:
 - "tags": 1-3 lowercase keywords comma-separated, or "" if none
 - "project": the main project/company name in UPPERCASE, or null if absent
 - "priority": one of low / medium / high
-- "status": one of todo / backlog / wip / null (null if it's just a note, not a task)
+- "status": one of todo / wip / null (null if it's just a note, not a task)
 
 Example input: "chiamare marco domani per aggiornamento sprint finops banca acme"
 Example output: {{"content": "Chiamare Marco domani per aggiornamento sprint.", "tags": "sprint,call", "project": "ACME", "priority": "medium", "status": "todo"}}
@@ -26,7 +28,7 @@ Now process the raw note above. Reply with ONLY valid JSON, nothing else:"""
 
 
 Priority = Literal["low", "medium", "high"]
-Status = Literal["todo", "backlog", "wip"]
+Status = Literal["todo", "wip"]
 
 
 class EnhanceRequest(BaseModel):
@@ -78,7 +80,7 @@ class EnhancedNote(BaseModel):
         if value is None:
             return None
         text = str(value).strip().lower()
-        return text or None
+        return LEGACY_STATUSES.get(text, text) or None      # un modello può ancora proporre "backlog": vale "todo"
 
 
 def _parse_enhanced_note(raw_content: str, original_content: str) -> EnhancedNote:
