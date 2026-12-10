@@ -46,8 +46,8 @@ def _init():
 # ── ADD ────────────────────────────────────────────────────────────────────────
 
 PRIORITY_COLORS = {"high": "red", "medium": "yellow", "low": "green"}
-STATUS_ICONS = {"backlog": "🗂", "todo": "⬜", "discuss": "💬", "wip": "🔄", "waiting": "⏳", "blocked": "🚫", "done": "✅"}
-STATUS_COLORS = {"backlog": "dim", "todo": "blue", "discuss": "cyan", "wip": "yellow", "waiting": "magenta", "blocked": "red", "done": "green"}
+STATUS_ICONS = {"todo": "⬜", "wip": "🔄", "waiting": "⏳", "blocked": "🚫", "done": "✅"}
+STATUS_COLORS = {"todo": "blue", "wip": "yellow", "waiting": "magenta", "blocked": "red", "done": "green"}
 
 _PRIORITY_HELP = " | ".join(PRIORITIES)
 _STATUS_HELP = " | ".join(STATUSES)
@@ -276,62 +276,52 @@ def search(
 def recap(
     save: bool = typer.Option(False, "--save", "-s", help="Salva il recap nel DB"),
     date_str: Optional[str] = typer.Option(None, "--date", "-d", help="Data: YYYY-MM-DD (default: oggi)"),
-    weekly: bool = typer.Option(False, "--weekly", "-w", help="Recap settimanale"),
+    weekly: bool = typer.Option(False, "--weekly", "-w", help="Recap settimanale (7 giorni fino alla data)"),
     ctx: str = typer.Option("default", "--ctx", "-c", help="Contesto (default: default)"),
 ):
-    """Genera un recap AI delle note del giorno (o della settimana)."""
+    """Recap del giorno (o della settimana): task chiusi, aggiornamenti, decisioni, cose da seguire.
+    Scritto dall'AI locale a partire dai fatti registrati; senza Ollama mostra i fatti così come sono."""
     _init()
 
     from ai import llm
-    from ai.recap import stream_recap, stream_weekly_recap
+    from ai.recap import deterministic_recap, stream_recap
+    from ai.recap_facts import build_facts
 
-    try:
-        llm.check_available()
-    except llm.LLMError as exc:
-        console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(1)
+    target_date = date.today()
+    if date_str:
+        try:
+            target_date = date.fromisoformat(date_str)
+        except ValueError:
+            console.print("[red]Formato data non valido. Usa YYYY-MM-DD[/red]")
+            raise typer.Exit(1)
 
     with get_session() as session:
-        if weekly:
-            recaps = crud.get_recent_recaps(session, days=7, ctx=ctx)
-            if not recaps:
-                console.print("[yellow]Nessun recap salvato nell'ultima settimana.[/yellow]")
-                return
-            recaps_text = "\n\n".join(
-                f"=== {r.recap_date.strftime('%d/%m/%Y')} ===\n{r.summary}" for r in recaps
-            )
-            console.print("[dim]🤖 Generazione recap settimanale...[/dim]\n")
+        facts = build_facts(session, ctx, "weekly" if weekly else "daily", target_date)
+        if facts.is_empty():
+            console.print(f"[yellow]Nessuna attività registrata per {target_date.strftime('%d/%m/%Y')} (ctx: {ctx}).[/yellow]")
+            return
+
+        try:
+            llm.check_available()
+            use_ai = True
+        except llm.LLMError as exc:
+            use_ai = False
+            console.print(f"[yellow]{exc} — mostro i fatti senza elaborazione AI.[/yellow]")
+
+        console.print(f"[dim]{'🤖' if use_ai else '📋'} Recap di {facts.count()} elementi (ctx: {ctx})...[/dim]\n")
+        if use_ai:
             chunks = []
-            for chunk in stream_weekly_recap(recaps_text):
+            for chunk in stream_recap(facts):
                 print(chunk, end="", flush=True)
                 chunks.append(chunk)
             print()
-            return
-
-        target_date = date.today()
-        if date_str:
-            try:
-                target_date = date.fromisoformat(date_str)
-            except ValueError:
-                console.print("[red]Formato data non valido. Usa YYYY-MM-DD[/red]")
-                raise typer.Exit(1)
-
-        notes = crud.get_notes_for_recap(session, day=target_date, ctx=ctx)
-
-        if not notes:
-            console.print(f"[yellow]Nessuna nota per {target_date.strftime('%d/%m/%Y')} (ctx: {ctx}).[/yellow]")
-            return
-
-        console.print(f"[dim]🤖 Analisi di {len(notes)} note (ctx: {ctx})...[/dim]\n")
-        chunks = []
-        for chunk in stream_recap(notes, target_date):
-            print(chunk, end="", flush=True)
-            chunks.append(chunk)
-        print()
-        summary = "".join(chunks)
+            summary = "".join(chunks)
+        else:
+            summary = deterministic_recap(facts)
+            print(summary)
 
         if save:
-            crud.save_recap(session, summary=summary, notes_count=len(notes), recap_date=target_date, ctx=ctx)
+            crud.save_recap(session, summary=summary, notes_count=facts.count(), recap_date=facts.end, ctx=ctx)
             console.print("\n💾 [green]Recap salvato nel DB.[/green]")
         else:
             console.print("\n[dim]Suggerimento: usa --save per salvare il recap[/dim]")
@@ -459,6 +449,80 @@ def setup_https():
 
     console.print(f"\n[bold]Prossimi passi:[/bold]")
     console.print("  noted restart")
+
+
+# ── BACKUP ─────────────────────────────────────────────────────────────────────
+
+@app.command(name="backup-now")
+def backup_now():
+    """Crea subito una copia di sicurezza del database (verificata)."""
+    _init()
+    from web.services.auto_backup import backup_dir, run_auto_backup
+    result = run_auto_backup(force=True)
+    if result["status"] != "created":
+        console.print(f"[red]Backup non riuscito: {result.get('error', result['status'])}[/red]")
+        raise typer.Exit(1)
+    console.print(f"✅ Backup creato: [cyan]{backup_dir() / result['file']}[/cyan] ({result['size'] // 1024} KB)")
+
+
+@app.command(name="backups")
+def list_backups_cmd():
+    """Elenca le copie di sicurezza disponibili."""
+    _init()
+    from web.services.auto_backup import backup_overview
+    info = backup_overview()
+    console.print(f"📁 {info['directory']}  [dim](automatico: {'attivo' if info['enabled'] else 'disattivato'}, ne tengo {info['keep']})[/dim]")
+    for b in info["backups"]:
+        console.print(f"  {b['created']}  {b['size'] // 1024:>7} KB  {b['name']}  [dim]{b['kind']}[/dim]")
+    if not info["backups"]:
+        console.print("[yellow]Nessuna copia ancora.[/yellow]")
+
+
+# ── NOTIFICHE ──────────────────────────────────────────────────────────────────
+
+_DAY_NAMES = ["lun", "mar", "mer", "gio", "ven", "sab", "dom"]
+
+
+def _parse_days(text: str) -> list[int]:
+    """"0-4" → [0,1,2,3,4]; "0,2,4" → [0,2,4] (0 = lunedì)."""
+    days: set[int] = set()
+    for part in text.split(","):
+        part = part.strip()
+        if "-" in part:
+            a, b = part.split("-", 1)
+            days.update(range(int(a), int(b) + 1))
+        elif part:
+            days.add(int(part))
+    return sorted(days)
+
+
+@app.command(name="notifications")
+def notifications_cmd(
+    enable: Optional[bool] = typer.Option(None, "--enable/--disable", help="Attiva o disattiva il riepilogo mattutino"),
+    time: Optional[str] = typer.Option(None, "--time", help="Orario HH:MM (default 09:15)"),
+    days: Optional[str] = typer.Option(None, "--days", help="Giorni: 0-4 (lun–ven, default) o 0,2,4 — 0 = lunedì"),
+):
+    """Mostra o cambia le notifiche del riepilogo mattutino (solleciti, scadenze di oggi, task scaduti)."""
+    from db.config import get_notify_config, set_notify_config
+    try:
+        cfg = set_notify_config(enabled=enable, time=time, days=_parse_days(days) if days else None) \
+            if (enable is not None or time or days) else get_notify_config()
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1)
+    state = "[green]attive[/green]" if cfg["enabled"] else "[yellow]disattivate[/yellow]"
+    console.print(f"🔔 Notifiche {state}: alle [cyan]{cfg['time']}[/cyan] nei giorni "
+                  f"[cyan]{', '.join(_DAY_NAMES[d] for d in cfg['days'])}[/cyan]")
+    console.print("[dim]Le modifiche valgono subito (il tray controlla la configurazione ogni 30 secondi).[/dim]")
+
+
+@app.command(name="notify-test")
+def notify_test():
+    """Chiede al tray di mandare subito il riepilogo (per provare le notifiche)."""
+    from cli.tray_flag import request_digest
+    request_digest()
+    console.print("🔔 Richiesta inviata al tray: la notifica arriva entro pochi secondi.")
+    console.print("[dim]Se non arriva: il tray è attivo? (noted tray-install) e le notifiche di sistema sono consentite?[/dim]")
 
 
 # ── MODEL ──────────────────────────────────────────────────────────────────────

@@ -6,8 +6,10 @@ Dipendenze opzionali:
 """
 import json
 import ssl
+from datetime import datetime
 import sys
 import threading
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,6 +35,12 @@ except ImportError:
 
 _ICON = Path(__file__).parent.parent / "web" / "static" / "logo.png"
 _HOTKEY = "<ctrl>+<alt>+n"
+_NOTIFY_CHECK_SECONDS = 30
+_NOTIFY_NOW_POLLS = 14          # il file-richiesta di "noted notify-test" si controlla ogni ~2 s (14 × 0,15 s)
+
+
+from cli.notify import send_notification as _notify           # noqa: E402 — rumps.notification non funziona con pipx (v. cli/notify.py)
+from cli.tray_flag import notify_trigger_path          # noqa: E402 — stesso file-segnale usato da `noted notify-test`
 
 
 def _show_input_panel(ctx: str) -> str | None:
@@ -129,6 +137,7 @@ class NotedTrayApp(rumps.App):
         self._port = port
         self._triggered = False
         self._hotkey_error: str | None = None
+        self._poll_count = 0
 
         self._build_menu()
 
@@ -138,10 +147,14 @@ class NotedTrayApp(rumps.App):
         self._poll_timer = rumps.Timer(self._poll, 0.15)
         self._poll_timer.start()
 
+        # Riepilogo mattutino: controllo ogni 30 s (se il Mac era in stop all'orario, parte al risveglio)
+        self._notify_timer = rumps.Timer(self._notify_tick, _NOTIFY_CHECK_SECONDS)
+        self._notify_timer.start()
+
         if _PYNPUT:
             threading.Thread(target=self._listen_hotkey, daemon=True).start()
         else:
-            rumps.notification(
+            _notify(
                 title="noted",
                 subtitle="Hotkey non disponibile",
                 message="Installa pynput: pip install pynput",
@@ -158,11 +171,21 @@ class NotedTrayApp(rumps.App):
             item.state = 1 if name == self._ctx else 0   # 1 = ✓
             self._ctx_items[name] = item
 
+        self._notify_item = rumps.MenuItem("Notifiche mattutine", callback=self._toggle_notifications)
+        try:
+            from db.config import get_notify_config
+            self._notify_item.state = 1 if get_notify_config()["enabled"] else 0
+        except Exception:
+            self._notify_item.state = 1
+
         self.menu = [
             rumps.MenuItem("Apri dashboard", callback=self._open_dashboard),
             rumps.MenuItem("Aggiungi nota…", callback=self._open_input),
             None,
             rumps.MenuItem("Contesto", list(self._ctx_items.values())),
+            None,
+            self._notify_item,
+            rumps.MenuItem("Invia riepilogo ora", callback=self._send_digest_now),
             None,
             rumps.MenuItem("Esci", callback=rumps.quit_application),
         ]
@@ -184,7 +207,7 @@ class NotedTrayApp(rumps.App):
             from web.routers.version import check_for_update
             result = check_for_update()
             if result.get("has_update"):
-                rumps.notification(
+                _notify(
                     title="noted — aggiornamento disponibile",
                     subtitle=f"Versione {result['latest']} disponibile",
                     message=f"Versione attuale: {result['current']} · aggiorna con: pip install -e . --upgrade",
@@ -205,10 +228,19 @@ class NotedTrayApp(rumps.App):
             self._hotkey_error = str(exc) or "Permessi Accessibilità mancanti"
 
     def _poll(self, _):
+        self._poll_count += 1
+        if self._poll_count % _NOTIFY_NOW_POLLS == 0:
+            try:
+                trigger = notify_trigger_path()
+                if trigger.exists():
+                    trigger.unlink()
+                    self._send_digest(announce_empty=True)
+            except Exception:
+                traceback.print_exc()
         if self._hotkey_error:
             message = self._hotkey_error
             self._hotkey_error = None
-            rumps.notification(
+            _notify(
                 title="noted",
                 subtitle="Hotkey non attiva",
                 message=f"Concedi Accessibilità a Terminale/Python. Dettaglio: {message}",
@@ -216,6 +248,42 @@ class NotedTrayApp(rumps.App):
         if self._triggered:
             self._triggered = False
             self._open_input(None)
+
+    # ── riepilogo mattutino ─────────────────────────────────────────────────
+
+    def _notify_tick(self, _):
+        """Manda il riepilogo di oggi se è il momento (v. db.notifications.should_notify)."""
+        try:
+            from db.config import claim_notify_day, get_notify_config, get_notify_last
+            from db.notifications import should_notify
+            now = datetime.now()
+            if should_notify(now, get_notify_config(), get_notify_last()) and claim_notify_day(now.date().isoformat()):
+                self._send_digest(announce_empty=False)      # claim atomico: mai due volte nello stesso giorno
+        except Exception:
+            traceback.print_exc()                            # il tray non deve mai fermarsi per questo (l'errore va in tray.log)
+
+    def _send_digest(self, announce_empty: bool):
+        from db.engine import get_session
+        from db.notifications import build_digest
+        with get_session() as session:
+            digest = build_digest(session)
+        if digest:
+            _notify(title=digest["title"], subtitle=digest["subtitle"], message=digest["message"])
+        elif announce_empty:
+            _notify(title="noted", subtitle="Niente da segnalare",
+                               message="Nessun sollecito, scadenza di oggi o task scaduto.")
+
+    def _send_digest_now(self, _):
+        try:
+            self._send_digest(announce_empty=True)
+        except Exception as exc:
+            _notify(title="noted", subtitle="Riepilogo non disponibile", message=str(exc))
+
+    def _toggle_notifications(self, sender):
+        from db.config import get_notify_config, set_notify_config
+        enabled = not get_notify_config()["enabled"]
+        set_notify_config(enabled=enabled)
+        sender.state = 1 if enabled else 0
 
     # ── callbacks ───────────────────────────────────────────────────────────
 
@@ -245,19 +313,19 @@ class NotedTrayApp(rumps.App):
         try:
             with urllib.request.urlopen(req, timeout=5, context=_ssl_ctx()):
                 pass
-            rumps.notification(
+            _notify(
                 title="noted",
                 subtitle="Nota salvata ✓",
                 message=content[:100],
             )
         except urllib.error.URLError as exc:
-            rumps.notification(
+            _notify(
                 title="noted",
                 subtitle="Server non raggiungibile",
                 message=f"Avvia prima: noted web  ({exc.reason})",
             )
         except Exception as exc:
-            rumps.notification(title="noted", subtitle="Errore", message=str(exc))
+            _notify(title="noted", subtitle="Errore", message=str(exc))
 
 
 def run_tray(ctx: str | None = None, port: int = 7979) -> None:
