@@ -15,6 +15,13 @@
 <script src="/static/vendor/marked.min.js"></script>
 <script src="/static/vendor/purify.min.js"></script>
 <script src="/static/vendor/Sortable.min.js"></script>
+<script>
+  /* dimensione del testo scelta in Impostazioni: applicata prima del primo disegno (nessun "salto") */
+  (function () {
+    var s = localStorage.getItem('noted-font');
+    document.documentElement.dataset.font = ['xs', 's', 'm', 'l', 'xl'].indexOf(s) >= 0 ? s : 'm';
+  })();
+</script>
 <link rel="stylesheet" href="/static/css/app.css?v={{ asset_v }}">
 
 </head>
@@ -39,11 +46,21 @@
   <div class="tabs">
     <button class="tab-btn active" id="tab-notes" onclick="switchTab('notes')">📝 Note</button>
     <button class="tab-btn" id="tab-activity" onclick="switchTab('activity')">🏠 Oggi</button>
+    <button class="tab-btn" id="tab-hub" onclick="switchTab('hub')">🏢 Clienti</button>
     <button class="tab-btn" id="tab-board" onclick="switchTab('board')">🗂 Board</button>
     <button class="tab-btn" id="tab-gantt" onclick="switchTab('gantt')">📊 Gantt</button>
+    <button class="tab-btn" id="tab-team" onclick="switchTab('team')">👥 Team</button>
     <button class="tab-btn" id="tab-links" onclick="switchTab('links')">🔗 Link</button>
     <button class="tab-btn" id="tab-docs" onclick="switchTab('docs')">📎 Analisi</button>
     <button class="tab-btn" id="tab-editor" onclick="switchTab('editor')">✍️ Editor</button>
+  </div>
+
+  <!-- Ricerca globale: note di ogni giorno e stato, aggiornamenti e meeting -->
+  <div class="header-search" id="header-search">
+    <input id="global-search" type="search" placeholder="🔎 Cerca in tutte le note…" autocomplete="off" spellcheck="false"
+           oninput="globalSearchInput()" onkeydown="globalSearchKey(event)" onfocus="globalSearchFocus()" aria-label="Cerca in tutte le note">
+    <kbd class="kbd header-search-kbd" id="global-search-kbd">/</kbd>
+    <div class="search-results" id="global-search-results" style="display:none;"></div>
   </div>
 
   <div class="date-nav" id="date-nav">
@@ -87,6 +104,12 @@
   <div style="position:relative;" id="backup-wrapper">
     <button class="theme-btn" id="backup-btn" onclick="toggleBackupMenu()" title="Backup database">⬇</button>
     <div id="backup-menu" style="display:none;position:absolute;top:calc(100% + 6px);right:0;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:6px;min-width:170px;box-shadow:0 8px 30px rgba(0,0,0,0.3);z-index:200;">
+      <div style="font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-dim);padding:4px 10px 2px;">Backup automatico</div>
+      <div id="auto-backup-status" style="font-size:0.72rem;color:var(--text-muted);padding:2px 10px 6px;line-height:1.4;max-width:230px;">…</div>
+      <button onclick="runAutoBackupNow()" class="backup-menu-item" style="width:100%;text-align:left;border:none;cursor:pointer;background:none;">
+        <span>🛟</span><span>Esegui ora</span>
+      </button>
+      <div style="border-top:1px solid var(--border);margin:5px 0;"></div>
       <div style="font-size:0.68rem;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-dim);padding:4px 10px 2px;">Esporta</div>
       <button onclick="downloadBackup('db')" class="backup-menu-item" style="width:100%;text-align:left;border:none;cursor:pointer;background:none;">
         <span>🗄</span><span>SQLite <span style="opacity:0.5;font-size:0.72rem">(.db)</span></span>
@@ -157,26 +180,27 @@
     <!-- Quick add -->
     <form class="add-form" id="add-form" autocomplete="off">
       <div style="display:flex;align-items:flex-start;gap:8px;">
-        <textarea id="note-input" placeholder="Cosa stai facendo? (Invio per inviare, Shift+Invio per andare a capo)" rows="1" style="flex:1;"></textarea>
+        <textarea id="note-input" placeholder="Cosa stai facendo? Es: sentire Rossi #monitoring @mario !alta venerdì  (Invio per salvare)" rows="1" style="flex:1;"></textarea>
         <button type="button" class="mic-btn" id="mic-btn" onclick="toggleVoiceRecording()" title="Registra nota vocale">🎙</button>
+        <button type="button" class="mic-btn" id="meeting-btn" onclick="openMeeting(null)" title="Nuovo meeting: partecipanti, appunti, decisioni, azioni" style="font-size:1rem;">📝</button>
         <button type="button" class="mic-btn" id="llm-btn" onclick="toggleLlm()" title="Attiva elaborazione LLM (Ollama)" style="font-size:1rem;">🦙</button>
       </div>
+      <div id="quick-preview" style="display:none;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 2px 0;font-size:0.72rem;"></div>
       <div class="add-form-footer">
         <input type="text" id="note-tag" placeholder="#tag" maxlength="60">
         <input type="text" id="note-cliente" list="cliente-datalist" placeholder="cliente" maxlength="60" autocomplete="off" oninput="_refreshProjectDatalist()">
         <datalist id="cliente-datalist"></datalist>
+        <datalist id="team-datalist"></datalist>
         <input type="text" id="note-project" list="project-datalist" placeholder="progetto" maxlength="60" autocomplete="off" onfocus="_refreshProjectDatalist()">
         <datalist id="project-datalist"></datalist>
         <input type="text" id="note-stream" list="stream-datalist" placeholder="fase (opzionale)" maxlength="120" autocomplete="off" style="display:none">
         <datalist id="stream-datalist"></datalist>
-        <input type="text" id="note-assignee" placeholder="@persona1 @persona2" maxlength="120">
+        <input type="text" id="note-assignee" list="team-datalist" placeholder="@persona1 @persona2" maxlength="120">
         <input type="date" id="note-start" title="Data inizio" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;color:var(--text-muted);font-family:inherit;font-size:0.78rem;padding:4px 8px;outline:none;width:130px;transition:border-color 0.15s;" onfocus="this.style.borderColor='var(--accent)'" onblur="this.style.borderColor='var(--border)'">
         <input type="date" id="note-due" title="Scadenza" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;color:var(--text-muted);font-family:inherit;font-size:0.78rem;padding:4px 8px;outline:none;width:130px;transition:border-color 0.15s;" onfocus="this.style.borderColor='var(--accent)'" onblur="this.style.borderColor='var(--border)'">
         <select id="note-status" title="Stato" style="background:var(--surface);border:1px solid var(--border);border-radius:6px;color:var(--text-muted);font-family:inherit;font-size:0.78rem;padding:4px 8px;outline:none;cursor:pointer;">
           <option value="">— stato</option>
-          <option value="backlog">🗂 backlog</option>
           <option value="todo">⬜ todo</option>
-          <option value="discuss">💬 discuss</option>
           <option value="wip">🔄 wip</option>
           <option value="waiting">⏳ waiting</option>
           <option value="blocked">🚫 blocked</option>
@@ -228,6 +252,36 @@
       <div id="ask-answer" style="display:none;margin-bottom:12px;padding:12px 14px;background:var(--surface);border:1px solid var(--border);border-radius:8px;font-size:0.85rem;line-height:1.5;"></div>
       <div id="overview-box"></div>
       <div id="activity-list"></div>
+    </div>
+
+    <!-- Team: persone, progetti a cui lavorano e assenze (colorano lo sfondo del Gantt sui loro progetti) -->
+    <div id="view-team" style="display:none;">
+      <div class="section-header">
+        <span class="section-title">Team</span>
+        <span class="count-badge" id="team-count">0</span>
+        <button class="gantt-btn-sm" style="margin-left:auto;" onclick="toggleAddPerson()">+ Persona</button>
+      </div>
+      <form id="team-add-form" onsubmit="addPerson(event)" style="display:none;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 12px;">
+        <input class="gantt-input" id="team-new-name" placeholder="Nome (es. Mario, o il tuo)" maxlength="60" required style="width:220px;">
+        <label style="display:flex;gap:6px;align-items:center;font-size:0.8rem;color:var(--text-muted);">
+          <input type="checkbox" id="team-new-all"> lavora su tutti i progetti (es. tu)</label>
+        <button class="gantt-btn" type="submit" style="width:auto;padding:5px 14px;">Aggiungi</button>
+        <button class="gantt-btn-sm" type="button" onclick="toggleAddPerson()">Annulla</button>
+      </form>
+      <div style="font-size:0.74rem;color:var(--text-dim);margin:4px 0 12px;line-height:1.5;">
+        Le assenze colorano lo sfondo del Gantt <strong>solo sui progetti della persona</strong>. Chi "lavora su tutti i progetti" colora tutto, anche i progetti futuri.</div>
+      <div id="team-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(22rem,1fr));gap:12px;align-items:start;"></div>
+    </div>
+
+    <!-- Clienti: pagina cliente/progetto (task, link, documenti, appunti in un posto solo) -->
+    <div id="view-hub" style="display:none;">
+      <div style="display:grid;grid-template-columns:250px minmax(0,1fr);gap:18px;align-items:start;">
+        <div>
+          <input class="gantt-input" id="hub-filter" placeholder="Filtra clienti e progetti…" oninput="renderHubList()" style="margin-bottom:8px;">
+          <div id="hub-list"></div>
+        </div>
+        <div id="hub-detail"><div class="empty">Scegli un cliente o un progetto dall'elenco.</div></div>
+      </div>
     </div>
 
     <!-- Link: raccoglitore di link per cliente/progetto -->
@@ -369,17 +423,25 @@
     <div id="view-editor" style="display:none;height:calc(100vh - 52px);flex-direction:column;">
       <!-- Toolbar -->
       <div class="editor-toolbar" id="editor-toolbar">
-        <button class="editor-tb-btn" onclick="editorCmd('bold')" title="Grassetto"><b>B</b></button>
-        <button class="editor-tb-btn" onclick="editorCmd('italic')" title="Corsivo"><i>I</i></button>
+        <button class="editor-tb-btn" onclick="editorCmd('bold')" title="Grassetto (⌘B)"><b>B</b></button>
+        <button class="editor-tb-btn" onclick="editorCmd('italic')" title="Corsivo (⌘I)"><i>I</i></button>
+        <button class="editor-tb-btn" onclick="editorCmd('code')" title="Codice nella riga (⌘E)" style="font-family:ui-monospace,Menlo,monospace;">`x`</button>
         <span class="editor-tb-sep"></span>
-        <button class="editor-tb-btn" onclick="editorCmd('h1')" title="Titolo 1">H1</button>
-        <button class="editor-tb-btn" onclick="editorCmd('h2')" title="Titolo 2">H2</button>
-        <button class="editor-tb-btn" onclick="editorCmd('h3')" title="Titolo 3">H3</button>
+        <button class="editor-tb-btn" onclick="editorCmd('h1')" title="Titolo 1 (⌘⌥1)">H1</button>
+        <button class="editor-tb-btn" onclick="editorCmd('h2')" title="Titolo 2 (⌘⌥2)">H2</button>
+        <button class="editor-tb-btn" onclick="editorCmd('h3')" title="Titolo 3 (⌘⌥3)">H3</button>
         <span class="editor-tb-sep"></span>
-        <button class="editor-tb-btn" onclick="editorCmd('ul')" title="Lista puntata">• lista</button>
-        <button class="editor-tb-btn" onclick="editorCmd('ol')" title="Lista numerata">1. lista</button>
-        <button class="editor-tb-btn" onclick="editorCmd('code')" title="Codice">&lt;/&gt;</button>
+        <button class="editor-tb-btn" onclick="editorCmd('ul')" title="Lista puntata (⌘⇧8)">• lista</button>
+        <button class="editor-tb-btn" onclick="editorCmd('ol')" title="Lista numerata (⌘⇧7)">1. lista</button>
+        <button class="editor-tb-btn" onclick="editorCmd('task')" title="Lista di cose da fare (⌘⇧9)">☑</button>
+        <button class="editor-tb-btn" onclick="editorCmd('quote')" title="Citazione (⌘⇧.)">❝</button>
+        <span class="editor-tb-sep"></span>
+        <button class="editor-tb-btn" onclick="editorCmd('codeblock')" title="Blocco di codice su più righe (⌘⌥C)" style="font-family:ui-monospace,Menlo,monospace;">&lt;/&gt;</button>
+        <button class="editor-tb-btn" onclick="editorCmd('hr')" title="Linea orizzontale (⌘⌥-)">―</button>
+        <button class="editor-tb-btn" onclick="editorCmd('link')" title="Collegamento (⌘⌥L)">🔗</button>
         <button class="editor-tb-btn" onclick="editorCmd('table')" title="Tabella">⊞</button>
+        <span class="editor-tb-sep"></span>
+        <button class="editor-tb-btn" id="editor-breaks-btn" onclick="toggleEditorBreaks()" title="Invio = a capo (&lt;br&gt;)">↵ a capo</button>
         <span class="editor-tb-sep"></span>
         <input type="text" id="editor-filename" placeholder="Nome file (opzionale)" style="background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-family:inherit;font-size:0.75rem;padding:4px 10px;outline:none;width:180px;" onfocus="this.style.borderColor='var(--accent)'" onblur="this.style.borderColor='var(--border)'">
         <span class="editor-tb-sep"></span>
@@ -409,33 +471,19 @@
         <div class="gantt-panel">
           <div class="gantt-panel-title">Progetti</div>
           <div id="gantt-projects-list"></div>
-          <div class="gantt-add-proj-form" style="padding-top:6px;">
-            <!-- I progetti "normali" si creano da soli scrivendo una nota con
-                 cliente+progetto — qui resta solo la creazione di un progetto
-                 "sfondo" (es. ferie), l'unico caso non derivabile da una nota. -->
-            <button class="gantt-add-ms-btn" onclick="toggleAddBgProject(this)" style="padding-left:0;">+ progetto sfondo</button>
-            <form class="gantt-add-ms-form" id="gantt-bg-project-form" onsubmit="addGanttProject(event)" style="padding-left:0;">
-              <input class="gantt-input" id="gantt-proj-name" placeholder="Nome progetto (es. Ferie)" maxlength="60">
-              <div class="gantt-colors" id="gantt-color-picker"></div>
-              <div style="display:flex;gap:4px;">
-                <button type="submit" class="gantt-btn-sm">Aggiungi</button>
-                <button type="button" class="gantt-btn-sm" onclick="toggleAddBgProject(this.closest('form').previousElementSibling)">Annulla</button>
-              </div>
-            </form>
+          <div style="padding-top:10px;font-size:0.72rem;color:var(--text-dim);line-height:1.5;">
+            Assenze e progetti delle persone: tab <a href="#" onclick="switchTab('team');return false;" style="color:var(--accent);text-decoration:none;font-weight:600;">👥 Team</a>.
           </div>
-          <div class="gantt-divider"></div>
-          <div class="gantt-panel-title">Assenze</div>
-          <div id="gantt-absences-section"></div>
         </div>
         <div class="gantt-resize-handle" id="gantt-resize-handle" title="Trascina per ridimensionare"></div>
         <!-- Chart area -->
         <div class="gantt-chart-area">
           <div style="display:flex;gap:4px;padding:8px 12px 0;justify-content:flex-end;align-items:center;">
             <select id="gantt-range-select" class="gantt-zoom-btn" onchange="setGanttRange(this.value)" title="Periodo visualizzato" style="margin-right:6px;">
-              <option value="default" selected>Automatico (fino all'ultima scadenza aperta)</option>
               <option value="week">Prossima settimana</option>
               <option value="2weeks">Prossime 2 settimane</option>
-              <option value="3weeks">Prossime 3 settimane</option>
+              <option value="3weeks" selected>Prossime 3 settimane</option>
+              <option value="auto">Fino all'ultima scadenza aperta</option>
               <option value="month">Prossimo mese</option>
               <option value="fiscal_year">Anno fiscale corrente</option>
               <option value="all">Tutto il periodo</option>
@@ -445,6 +493,21 @@
             <button onclick="setGanttZoom('month')" id="zoom-month" class="gantt-zoom-btn">Mese</button>
             <button onclick="setGanttZoom('auto')" id="zoom-auto" class="gantt-zoom-btn active">Auto</button>
             <button onclick="printGantt()" class="gantt-zoom-btn" title="Stampa/esporta PDF: orizzontale, un cliente per pagina" style="margin-left:6px;">🖨️ Stampa</button>
+            <button onclick="toggleClosures()" class="gantt-zoom-btn" title="Festività e chiusure ufficio: fascia grigia nel Gantt">🏢 Chiusure</button>
+          </div>
+          <div id="closures-panel" style="display:none;margin:8px 12px 0;padding:10px 12px;border:1px solid var(--border);border-radius:8px;font-size:0.78rem;">
+            <div style="font-weight:700;margin-bottom:6px;">🏢 Chiusure ufficio e festività</div>
+            <div id="closures-list" style="margin-bottom:8px;"></div>
+            <form onsubmit="addClosure(event)" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <input type="date" id="closure-start" title="Dal">
+              <input type="date" id="closure-end" title="Al (vuoto = un solo giorno)">
+              <input type="text" id="closure-label" placeholder="Es. Festa, Ponte, Chiusura natalizia" maxlength="60" style="flex:1;min-width:10rem;">
+              <button class="gantt-btn" type="submit" style="width:auto;padding:5px 14px;">Aggiungi</button>
+            </form>
+            <div style="margin-top:8px;display:flex;gap:6px;align-items:center;">
+              <button class="gantt-btn-sm" type="button" onclick="addItalianHolidays()" title="Capodanno, Epifania, Pasquetta, 25 aprile, 1 maggio, 2 giugno, Ferragosto, Ognissanti, Immacolata, Natale, Santo Stefano">🇮🇹 Aggiungi festività italiane</button>
+              <input type="number" id="closure-year" min="2000" max="2100" style="width:5rem;" title="Anno">
+            </div>
           </div>
           <div id="gantt-chart"></div>
         </div>
@@ -484,7 +547,7 @@
         <div class="recap-day" id="recap-row-{{ r.id }}">
           <div class="recap-day-body" onclick="loadRecap({{ r.id }})">
             <div class="recap-day-date">{{ r.recap_date.strftime('%d %b %Y') }} <span style="opacity:0.55">{{ r.created_at.strftime('%H:%M') }}</span> &mdash; {{ r.notes_count }} note</div>
-            <div class="recap-day-preview">{{ r.summary[:90] }}...</div>
+            <div class="recap-day-preview">{{ r.summary | striptags | replace('*','') | replace('#','') | replace('_','') | replace('\n',' ') | truncate(90, True, '') }}...</div>
           </div>
           <button class="recap-delete-btn" onclick="deleteRecap({{ r.id }})" title="Elimina recap">✕</button>
         </div>
@@ -586,6 +649,23 @@
       <span>⚙ Impostazioni</span>
       <button onclick="closeSettings()" style="background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:1.1rem;line-height:1;">✕</button>
     </div>
+
+    <!-- Dimensione del testo -->
+    <div style="margin-bottom:20px;">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
+        <span class="section-title">🔠 Dimensione del testo</span>
+      </div>
+      <div style="display:flex;gap:6px;" id="font-size-buttons">
+        <button class="font-size-btn" data-size="xs" onclick="setFontSize('xs')" style="flex:1;border:1px solid var(--border);border-radius:6px;padding:6px 0;cursor:pointer;font-family:inherit;font-weight:700;font-size:0.72rem;">XS</button>
+        <button class="font-size-btn" data-size="s" onclick="setFontSize('s')" style="flex:1;border:1px solid var(--border);border-radius:6px;padding:6px 0;cursor:pointer;font-family:inherit;font-weight:700;font-size:0.78rem;">S</button>
+        <button class="font-size-btn" data-size="m" onclick="setFontSize('m')" style="flex:1;border:1px solid var(--border);border-radius:6px;padding:6px 0;cursor:pointer;font-family:inherit;font-weight:700;font-size:0.86rem;">M</button>
+        <button class="font-size-btn" data-size="l" onclick="setFontSize('l')" style="flex:1;border:1px solid var(--border);border-radius:6px;padding:6px 0;cursor:pointer;font-family:inherit;font-weight:700;font-size:0.95rem;">L</button>
+        <button class="font-size-btn" data-size="xl" onclick="setFontSize('xl')" style="flex:1;border:1px solid var(--border);border-radius:6px;padding:6px 0;cursor:pointer;font-family:inherit;font-weight:700;font-size:1.05rem;">XL</button>
+      </div>
+      <div style="font-size:0.68rem;color:var(--text-dim);margin-top:6px;">Vale per questo dispositivo e si applica subito. S è la dimensione di prima; M è la predefinita.</div>
+    </div>
+
+    <div style="border-top:1px solid var(--border);margin-bottom:20px;"></div>
 
     <!-- Ollama -->
     <div style="margin-bottom:20px;">
@@ -719,6 +799,7 @@
 <div class="modal-overlay" id="shortcuts-modal" onclick="closeShortcuts(event)">
   <div class="modal">
     <div class="modal-title">Scorciatoie da tastiera</div>
+    <div class="shortcut-row"><span>Cerca in tutte le note</span><span><kbd class="kbd">/</kbd> <kbd class="kbd">⌘K</kbd></span></div>
     <div class="shortcut-row"><span>Nuova nota</span><kbd class="kbd">N</kbd></div>
     <div class="shortcut-row"><span>Tab Oggi</span><kbd class="kbd">1</kbd></div>
     <div class="shortcut-row"><span>Tab Board</span><kbd class="kbd">2</kbd></div>
@@ -727,6 +808,14 @@
     <div class="shortcut-row"><span>Tab Editor</span><kbd class="kbd">7</kbd></div>
     <div class="shortcut-row"><span>Impostazioni</span><kbd class="kbd">,</kbd></div>
     <div class="shortcut-row"><span>Chiudi/Annulla</span><kbd class="kbd">Esc</kbd></div>
+    <div class="modal-title" style="font-size:0.8rem;margin:14px 0 4px;">Editor Markdown <span style="font-weight:400;color:var(--text-dim);">(nell'area di testo; su Windows/Linux Ctrl al posto di ⌘)</span></div>
+    <div class="shortcut-row"><span>Grassetto · Corsivo · Codice nella riga</span><span><kbd class="kbd">⌘B</kbd> <kbd class="kbd">⌘I</kbd> <kbd class="kbd">⌘E</kbd></span></div>
+    <div class="shortcut-row"><span>Titolo 1 · 2 · 3</span><span><kbd class="kbd">⌘⌥1</kbd> <kbd class="kbd">⌘⌥2</kbd> <kbd class="kbd">⌘⌥3</kbd></span></div>
+    <div class="shortcut-row"><span>Lista puntata · numerata · da fare</span><span><kbd class="kbd">⌘⇧8</kbd> <kbd class="kbd">⌘⇧7</kbd> <kbd class="kbd">⌘⇧9</kbd></span></div>
+    <div class="shortcut-row"><span>Citazione</span><kbd class="kbd">⌘⇧.</kbd></div>
+    <div class="shortcut-row"><span>Blocco di codice · Linea orizzontale · Collegamento</span><span><kbd class="kbd">⌘⌥C</kbd> <kbd class="kbd">⌘⌥-</kbd> <kbd class="kbd">⌘⌥L</kbd></span></div>
+    <div class="shortcut-row"><span>Indenta · riduci rientro (liste e righe selezionate)</span><span><kbd class="kbd">Tab</kbd> <kbd class="kbd">⇧Tab</kbd></span></div>
+    <div class="shortcut-row"><span>Invio in una lista continua l'elenco; su voce vuota lo chiude</span><kbd class="kbd">Invio</kbd></div>
     <div class="shortcut-row"><span>Questa finestra</span><kbd class="kbd">?</kbd></div>
     <div style="margin-top:12px;font-size:0.72rem;color:var(--text-muted)">Nell'editor: <kbd class="kbd">Enter</kbd> salva · <kbd class="kbd">Shift+Enter</kbd> a capo · <kbd class="kbd">Esc</kbd> annulla</div>
     <div style="margin-top:8px;font-size:0.72rem;color:var(--text-muted)">Menu bar: <kbd class="kbd">⌃⌥N</kbd> nuova nota da qualsiasi app</div>

@@ -231,7 +231,58 @@ async function handleImport(input, format) {
 function toggleBackupMenu() {
   const menu = document.getElementById('backup-menu');
   menu.style.display = menu.style.display === 'none' ? 'block' : 'none';
+  if (menu.style.display === 'block') loadAutoBackupStatus();
 }
+
+function _backupAgeDays(ts) { return ts ? (Date.now() - new Date(ts).getTime()) / 86400000 : Infinity; }
+
+function _renderAutoBackupStatus(info) {
+  const el = document.getElementById('auto-backup-status');
+  if (!el) return;
+  const last = info.last;
+  const count = info.backups.filter(b => b.kind === 'auto').length;
+  if (!info.enabled) { el.innerHTML = '⚠️ Disattivato'; return; }
+  if (!last) { el.textContent = 'Nessuna copia ancora.'; return; }
+  const when = new Date(last.ts).toLocaleString('it-IT', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
+  el.innerHTML = last.ok
+    ? `✅ Ultima copia: ${when}<br>${count} copie conservate (ultime ${info.keep})`
+    : `❌ Ultimo tentativo fallito (${when}):<br>${escHtml(last.error || '')}`;
+}
+
+async function loadAutoBackupStatus() {
+  try {
+    const res = await apiFetch('/api/backup/auto');
+    if (res.ok) _renderAutoBackupStatus(await res.json());
+  } catch { /* silenzioso */ }
+}
+
+async function runAutoBackupNow() {
+  const el = document.getElementById('auto-backup-status');
+  if (el) el.textContent = '⏳ Copia in corso…';
+  try {
+    const res = await apiFetch('/api/backup/auto/run', {method: 'POST'});
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Errore');
+    _renderAutoBackupStatus(data);
+    toast('Backup creato', 'success');
+  } catch (e) {
+    toast(e.message || 'Backup non riuscito', 'error');
+    loadAutoBackupStatus();
+  }
+}
+
+// All'apertura: avvisa (una volta) se i backup non funzionano o sono fermi da oltre 2 giorni
+setTimeout(async function warnIfBackupStale() {
+  try {
+    const res = await apiFetch('/api/backup/auto');
+    if (!res.ok) return;
+    const info = await res.json();
+    if (!info.enabled) return;
+    const last = info.last;
+    if (last && !last.ok) toast('⚠️ Ultimo backup automatico fallito: apri il menu ⬇ per i dettagli', 'error');
+    else if (!last || _backupAgeDays(last.ts) > 2) toast('⚠️ Nessun backup recente: apri il menu ⬇ ed esegui un backup', 'error');
+  } catch { /* silenzioso */ }
+}, 3000);
 
 document.addEventListener('click', e => {
   const wrapper = document.getElementById('backup-wrapper');
@@ -396,7 +447,7 @@ function switchTab(tab) {
   activeTab = tab;
   const isMobile = window.innerWidth <= 768;
 
-  ['notes', 'activity', 'board', 'links', 'gantt', 'docs', 'editor'].forEach(t => {
+  ['notes', 'activity', 'hub', 'board', 'links', 'team', 'gantt', 'docs', 'editor'].forEach(t => {
     const tabBtn = document.getElementById(`tab-${t}`);
     if (tabBtn) tabBtn.classList.toggle('active', t === tab);
     const mb = document.getElementById(`mnav-${t}`);
@@ -407,6 +458,8 @@ function switchTab(tab) {
   document.getElementById('view-activity').style.display = tab === 'activity' ? 'block' : 'none';
   document.getElementById('view-board').style.display = tab === 'board' ? 'block' : 'none';
   document.getElementById('view-links').style.display = tab === 'links' ? 'block' : 'none';
+  document.getElementById('view-hub').style.display = tab === 'hub' ? 'block' : 'none';
+  document.getElementById('view-team').style.display = tab === 'team' ? 'block' : 'none';
   document.getElementById('view-gantt').style.display = tab === 'gantt' ? 'block' : 'none';
   document.getElementById('view-docs').style.display = tab === 'docs' ? 'block' : 'none';
   document.getElementById('view-editor').style.display = tab === 'editor' ? 'flex' : 'none';
@@ -433,12 +486,14 @@ function switchTab(tab) {
   } else {
     if (!isMobile) {
       document.querySelector('.sidebar').style.display = '';
-      document.querySelector('.layout').style.gridTemplateColumns = '1fr 360px';
+      document.querySelector('.layout').style.gridTemplateColumns = '1fr 22.5rem';
     }
   }
   if (tab === 'board') loadBoard();
   if (tab === 'activity') loadActivity();
   if (tab === 'links') { loadLinks(); loadClientProjectsDatalist(); }
+  if (tab === 'hub') loadHub();
+  if (tab === 'team') loadTeam();
 }
 
 // ── Note bottom sheet (mobile) ────────────────────────────────────────────────
@@ -468,7 +523,7 @@ function toggleNoteSheet() {
 (function() {
   const box = document.getElementById('recap-box');
   if (box && window.NOTED_BOOT.recapSummary) {
-    box.innerHTML = renderMarkdown(window.NOTED_BOOT.recapSummary);
+    box.innerHTML = renderRecap(window.NOTED_BOOT.recapSummary);
   }
 })();
 
@@ -482,8 +537,8 @@ function toast(msg, type = '') {
 }
 
 // ── Due notes ─────────────────────────────────────────────────────────────────
-const STATUS_LABEL = { backlog: '🗂 backlog', todo: '⬜ todo', discuss: '💬 discuss', wip: '🔄 wip', waiting: '⏳ waiting', blocked: '🚫 blocked', done: '✅ done' };
-const STATUS_EMOJI = { backlog: '🗂', todo: '⬜', discuss: '💬', wip: '🔄', waiting: '⏳', blocked: '🚫', done: '✅' };
+const STATUS_LABEL = { todo: '⬜ todo', wip: '🔄 wip', waiting: '⏳ waiting', blocked: '🚫 blocked', done: '✅ done' };
+const STATUS_EMOJI = { todo: '⬜', wip: '🔄', waiting: '⏳', blocked: '🚫', done: '✅' };
 
 async function loadDueNotes() {
   try {
@@ -549,6 +604,8 @@ function renderDueNotes(notes) {
 }
 
 async function reloadActiveView() {
+  if (activeTab === 'team') return loadTeam();
+  if (activeTab === 'hub') return loadHub();
   if (activeTab === 'board') return loadBoard();
   if (activeTab === 'activity') return loadActivity();
   if (activeTab === 'due') return loadDueNotes();
@@ -773,6 +830,7 @@ function _noteCardHtml(n, today) {
   return `
   <div class="note-item" data-id="${n.id}">
     <div class="note-meta">
+      <span class="note-id">#${n.id}</span>
       <span class="note-time">${n.created_at.slice(11, 16)}</span>
       ${clienteHtml}
       ${projHtml}
@@ -783,19 +841,37 @@ function _noteCardHtml(n, today) {
       <span class="priority priority-${n.priority}" onclick="cyclePriority(${n.id},'${n.priority}')" title="Clicca per cambiare priorità">${n.priority}</span>
       <span class="due-date${n.start_date ? '' : ' due-empty'}" onclick="editStart(this,${n.id},'${n.start_date||''}')" title="Clicca per impostare data inizio">${n.start_date ? '🚀 '+n.start_date : '+ inizio'}</span>
       <span class="due-date${n.due_date ? (n.due_date < today ? ' overdue' : (n.due_date <= new Date(Date.now()+2*86400000).toISOString().slice(0,10) ? ' soon' : '')) : ' due-empty'}" onclick="editDue(this,${n.id},'${n.due_date||''}')" title="Clicca per impostare scadenza">${n.due_date ? '📅 '+n.due_date : '+ scadenza'}</span>
-      <span class="note-id">#${n.id}</span>
-      <button class="hide-btn email-draft-btn" data-note-id="${n.id}" data-email-subject="${escHtml(n.email_subject||'')}" data-email-body="${escHtml(n.email_body||'')}" onclick="generateEmailDraft(this)" title="${n.email_subject||n.email_body ? 'Vedi bozza email salvata' : 'Genera bozza email con AI'}">${n.email_subject||n.email_body ? '📩' : '✉️'}</button>
-      <button class="hide-btn" onclick="extractTasks(${n.id}, this)" title="Estrai attività da questa nota (AI locale)">🧩</button>
-      <button class="hide-btn" onclick="hideNote(${n.id})" title="Nascondi nota">🙈</button>
-      <button class="delete-btn" onclick="deleteNote(${n.id})" title="Elimina">✕</button>
+      ${(n.status === 'waiting' || n.status === 'blocked' || n.followup_date) ? `<span class="due-date${n.followup_date ? (n.followup_date <= today ? ' overdue' : '') : ' due-empty'}" onclick="editFollowup(this,${n.id},'${n.followup_date||''}')" title="Quando sollecitare: da quel giorno il task risale in Oggi">${n.followup_date ? '🔔 sollecita '+n.followup_date : '+ sollecito'}</span>` : ''}
+      ${n.recurrence ? `<span class="due-date" style="color:var(--accent);" onclick="editRecurrence(${n.id},'${n.recurrence}')" title="Task ricorrente: completandolo ne nasce uno nuovo. Clicca per modificare">🔁 ${escHtml(n.recurrence_label)}</span>` : ''}
+      <span class="note-actions">
+        ${n.docs && n.docs.length ? '' : `<button class="hide-btn" onclick="attachToNote(${n.id})" title="Allega file">📎</button>`}
+        <button class="hide-btn" onclick="openUpdates(${n.id})" title="Aggiornamenti del task${n.update_count ? ' (' + n.update_count + ')' : ''}">💬${n.update_count ? ' ' + n.update_count : ''}</button>
+        <button class="hide-btn" onclick="editRecurrence(${n.id},'${n.recurrence||''}')" title="${n.recurrence ? 'Modifica ricorrenza' : 'Rendi ricorrente'}">🔁</button>
+        <button class="hide-btn email-draft-btn" data-note-id="${n.id}" data-email-subject="${escHtml(n.email_subject||'')}" data-email-body="${escHtml(n.email_body||'')}" onclick="generateEmailDraft(this)" title="${n.email_subject||n.email_body ? 'Vedi bozza email salvata' : 'Genera bozza email con AI'}">${n.email_subject||n.email_body ? '📩' : '✉️'}</button>
+        <button class="hide-btn" onclick="extractTasks(${n.id}, this)" title="Estrai attività da questa nota (AI locale)">🧩</button>
+        <button class="hide-btn" onclick="hideNote(${n.id})" title="Nascondi nota">🙈</button>
+        <button class="delete-btn" onclick="deleteNote(${n.id})" title="Elimina">✕</button>
+      </span>
     </div>
-    <div class="note-content" onclick="startEdit(this,${n.id})" title="Clicca per modificare">${escHtml(n.content)}</div>
+    ${n.meeting ? `
+    <div class="note-content" onclick="openMeeting(${n.id})" style="cursor:pointer;" title="Apri il meeting">
+      📝 <strong>${escHtml(n.meeting.title)}</strong>
+      <span class="count-badge" style="margin-left:6px;">${n.meeting.decision_count} decision${n.meeting.decision_count === 1 ? 'e' : 'i'}</span>
+      <span class="count-badge">${n.meeting.action_count} azion${n.meeting.action_count === 1 ? 'e' : 'i'}</span>
+      ${n.meeting.participants.length ? `<div style="font-size:0.74rem;color:var(--text-muted);margin-top:2px;">👥 ${escHtml(n.meeting.participants.join(', '))}</div>` : ''}
+      ${n.meeting.decisions.map(d => `<div style="font-size:0.78rem;color:var(--text-muted);margin-top:2px;">📌 ${escHtml(d.length > 110 ? d.slice(0, 109) + '…' : d)}</div>`).join('')}
+    </div>` : `
+    <div class="note-content" onclick="startEdit(this,${n.id})" title="Clicca per modificare">${escHtml(n.content)}</div>`}
+    ${n.last_update ? `<div onclick="openUpdates(${n.id})" style="cursor:pointer;margin:3px 0 0 2px;font-size:0.74rem;color:var(--text-muted);line-height:1.4;" title="Apri il diario degli aggiornamenti">
+      💬 ${escHtml(n.last_update)} <span style="color:var(--text-dim);font-size:0.68rem;">· ${escHtml((n.last_update_at||'').slice(5,10).split('-').reverse().join('/'))}${n.update_count > 1 ? ' · +' + (n.update_count - 1) : ''}</span></div>` : ''}
     <div class="note-deps-row" id="deps-chips-${n.id}" style="display:flex;gap:4px;flex-wrap:wrap;margin-top:${(n.blockers.length||n.blocking.length)?'5px':'0'};min-height:0;">
       ${n.blockers.length ? `<span class="dep-chip blocker" onclick="toggleDepsPanel(${n.id})" title="Bloccata da ${n.blockers.length} nota/e">🚫 ${n.blockers.length} blocker${n.blockers.length>1?'s':''}</span>` : ''}
       ${n.blocking.length ? `<span class="dep-chip blocking" onclick="toggleDepsPanel(${n.id})" title="Blocca ${n.blocking.length} nota/e">▶ blocca ${n.blocking.length}</span>` : ''}
       <span class="dep-chip add-dep" onclick="toggleDepsPanel(${n.id})" title="Gestisci dipendenze">+ dipendenza</span>
     </div>
     <div class="deps-panel" id="deps-panel-${n.id}"></div>
+    <div class="note-deps-row" id="link-chips-${n.id}" style="display:flex;gap:4px;flex-wrap:wrap;margin-top:${(n.links||[]).length?'5px':'0'};">${_linkChipsHtml(n.id, n.links || [])}</div>
+    <div class="deps-panel" id="link-panel-${n.id}"></div>
     ${n.docs && n.docs.length ? `
       <div class="note-docs">
         ${n.docs.map(d => `
@@ -808,7 +884,7 @@ function _noteCardHtml(n, today) {
         `).join('')}
         <button class="doc-chip doc-chip-add" onclick="attachToNote(${n.id})" title="Allega file">📎</button>
       </div>
-    ` : `<button class="doc-chip doc-chip-add doc-chip-add-hidden" onclick="attachToNote(${n.id})" title="Allega file">📎</button>`}
+    ` : ''}
   </div>`;
 }
 
@@ -1005,11 +1081,453 @@ async function loadActivity() {
     const activity = await res.json();
     const overview = await ov.json();
     // una nota mostrata nella panoramica (in corso/attesa/ferma) non va ripetuta sotto
-    const shown = new Set(['wip', 'waiting', 'stale'].flatMap(k => overview[k].map(n => n.id)));
+    const shown = new Set(['followups', 'wip', 'waiting', 'stale'].flatMap(k => (overview[k] || []).map(n => n.id)));
     Object.keys(activity).forEach(k => { activity[k] = activity[k].filter(n => !shown.has(n.id)); });
     renderActivity(activity);
     renderOverview(overview);
   } catch (e) { console.error(e); }
+}
+
+// ── Team: persone, progetti e assenze ──────────────────────────────────────────
+let teamData = {people: [], projects: [], palette: []};
+let _teamColorOpen = null;      // persona con il selettore colore aperto
+
+async function loadTeam() {
+  try {
+    const res = await apiFetch('/api/team');
+    teamData = await res.json();
+    renderTeam();
+    fillTeamDatalist();
+  } catch (e) { console.error(e); }
+}
+
+function fillTeamDatalist() {
+  const dl = document.getElementById('team-datalist');
+  if (dl) dl.innerHTML = teamData.people.map(p => `<option value="${escHtml(p.name.toLowerCase())}"></option>`).join('');
+}
+
+(async () => {          // nomi del Team per i suggerimenti sugli assegnatari (@persona)
+  try { const r = await apiFetch('/api/team'); if (r.ok) { teamData = await r.json(); fillTeamDatalist(); } } catch { /* silenzioso */ }
+})();
+
+function toggleAddPerson() {
+  const f = document.getElementById('team-add-form');
+  f.style.display = f.style.display === 'none' ? 'flex' : 'none';
+  if (f.style.display === 'flex') document.getElementById('team-new-name').focus();
+}
+
+async function _teamCall(url, method, body, okMsg) {
+  const res = await apiFetch(url, {method, headers: {'Content-Type': 'application/json'}, body: body ? JSON.stringify(body) : undefined});
+  if (!res.ok && res.status !== 204) {
+    toast((await res.json().catch(() => ({}))).detail || 'Errore', 'error');
+    return false;
+  }
+  if (okMsg) toast(okMsg, 'success');
+  await loadTeam();
+  return true;
+}
+
+async function addPerson(e) {
+  e.preventDefault();
+  const name = document.getElementById('team-new-name').value.trim();
+  const all = document.getElementById('team-new-all').checked;
+  if (await _teamCall('/api/team/people', 'POST', {name, all_projects: all}, `${name} aggiunto/a`)) {
+    document.getElementById('team-new-name').value = '';
+    document.getElementById('team-new-all').checked = false;
+    toggleAddPerson();
+  }
+}
+
+function renamePerson(id, current) {
+  const name = prompt('Nome della persona:', current);
+  if (name && name.trim() && name.trim() !== current) _teamCall(`/api/team/people/${id}`, 'PATCH', {name: name.trim()});
+}
+
+async function deletePerson(id, name, absences) {
+  const extra = absences ? ` Verranno eliminate anche le sue ${absences} assenze.` : '';
+  if (!await showConfirm('Eliminare la persona?', `<strong>${escHtml(name)}</strong>.${extra}<br>I task a lei assegnati non cambiano.`)) return;
+  _teamCall(`/api/team/people/${id}`, 'DELETE', null, 'Persona eliminata');
+}
+
+function toggleTeamColor(id) { _teamColorOpen = _teamColorOpen === id ? null : id; renderTeam(); }
+function setPersonColor(id, color) { _teamColorOpen = null; _teamCall(`/api/team/people/${id}`, 'PATCH', {color}); }
+function togglePersonAll(id, value) { _teamCall(`/api/team/people/${id}`, 'PATCH', {all_projects: value}); }
+
+function addPersonProject(id, selectEl) {
+  const pid = parseInt(selectEl.value);
+  if (!pid) return;
+  const person = teamData.people.find(p => p.id === id);
+  _teamCall(`/api/team/people/${id}/projects`, 'PUT', {project_ids: [...person.project_ids, pid]});
+}
+function removePersonProject(id, pid) {
+  const person = teamData.people.find(p => p.id === id);
+  _teamCall(`/api/team/people/${id}/projects`, 'PUT', {project_ids: person.project_ids.filter(x => x !== pid)});
+}
+
+async function addAbsence(e, personId) {
+  e.preventDefault();
+  const f = e.target;
+  const start = f.start.value, end = f.end.value || f.start.value;
+  if (await _teamCall(`/api/team/people/${personId}/absences`, 'POST',
+        {start_date: start, end_date: end, description: f.description.value.trim()}, 'Assenza aggiunta')) f.reset();
+}
+
+function _fmtAbsDate(iso) { return iso.slice(8, 10) + '/' + iso.slice(5, 7); }
+
+function editAbsence(id) {
+  const row = document.getElementById(`abs-${id}`);
+  const a = teamData.people.flatMap(p => p.absences).find(x => x.id === id);
+  row.innerHTML = `
+    <form onsubmit="saveAbsence(event, ${id})" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+      <input class="gantt-input" type="date" name="start" value="${a.start_date}" required style="width:9.5rem;">
+      <input class="gantt-input" type="date" name="end" value="${a.end_date}" required style="width:9.5rem;">
+      <input class="gantt-input" name="description" value="${escHtml(a.description || '')}" placeholder="descrizione" style="flex:1;min-width:6rem;width:auto;">
+      <button class="gantt-btn-sm" type="submit">Salva</button>
+      <button class="gantt-btn-sm" type="button" onclick="renderTeam()">Annulla</button>
+    </form>`;
+}
+function saveAbsence(e, id) {
+  e.preventDefault();
+  const f = e.target;
+  _teamCall(`/api/team/absences/${id}`, 'PATCH', {start_date: f.start.value, end_date: f.end.value, description: f.description.value});
+}
+function deleteAbsence(id) { _teamCall(`/api/team/absences/${id}`, 'DELETE', null, 'Assenza eliminata'); }
+
+function _absenceRow(a) {
+  return `<div id="abs-${a.id}" style="display:flex;gap:8px;align-items:baseline;padding:4px 0;font-size:0.82rem;">
+    <span style="white-space:nowrap;font-variant-numeric:tabular-nums;">${_fmtAbsDate(a.start_date)}${a.end_date !== a.start_date ? ' – ' + _fmtAbsDate(a.end_date) : ''}</span>
+    <span style="flex:1;color:var(--text-muted);">${a.description ? escHtml(a.description) : '<em style="opacity:.6;">senza descrizione</em>'}</span>
+    <button class="hide-btn" style="opacity:.8" onclick="editAbsence(${a.id})" title="Modifica">✎</button>
+    <button class="hide-btn" style="opacity:.8" onclick="deleteAbsence(${a.id})" title="Elimina">✕</button></div>`;
+}
+
+function renderTeam() {
+  const box = document.getElementById('team-list');
+  document.getElementById('team-count').textContent = teamData.people.length;
+  if (!teamData.people.length) {
+    box.innerHTML = '<div class="empty" style="grid-column:1/-1;">Nessuna persona. Aggiungi te stesso (spunta "lavora su tutti i progetti") e i tuoi collaboratori.</div>';
+    return;
+  }
+  const today = window.NOTED_BOOT.today;
+  box.innerHTML = teamData.people.map(p => {
+    const current = p.absences.filter(a => a.end_date >= today);
+    const past = p.absences.filter(a => a.end_date < today);
+    const assigned = new Set(p.project_ids);
+    const options = teamData.projects.filter(x => !assigned.has(x.id))
+      .map(x => `<option value="${x.id}">${escHtml(x.cliente ? x.cliente + ' › ' : '')}${escHtml(x.name)}</option>`).join('');
+    const chips = p.project_ids.map(pid => teamData.projects.find(x => x.id === pid)).filter(Boolean)
+      .map(x => `<span class="count-badge" style="padding:3px 4px 3px 9px;">${escHtml(x.cliente ? x.cliente + ' › ' : '')}${escHtml(x.name)}
+        <button class="hide-btn" style="opacity:.8;margin-left:2px;" onclick="removePersonProject(${p.id}, ${x.id})" title="Togli dal progetto">✕</button></span>`).join(' ');
+    const projectsHtml = p.all_projects
+      ? '<div style="font-size:0.8rem;color:var(--text-muted);">Su <strong>tutti i progetti</strong>, anche quelli futuri.</div>'
+      : `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${chips || '<span style="font-size:0.78rem;color:var(--text-dim);">Nessun progetto: le sue assenze non colorano il Gantt.</span>'}</div>
+         ${options ? `<select class="gantt-zoom-btn" style="margin-top:6px;" onchange="addPersonProject(${p.id}, this); this.value='';"><option value="">＋ aggiungi a un progetto…</option>${options}</select>` : ''}`;
+    return `
+    <div style="border:1px solid var(--border);border-radius:10px;padding:14px;background:var(--surface);">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span onclick="toggleTeamColor(${p.id})" title="Cambia colore" style="width:14px;height:14px;border-radius:50%;background:${p.color || '#8b93d6'};cursor:pointer;flex-shrink:0;"></span>
+        <span style="font-weight:700;font-size:0.95rem;cursor:pointer;" onclick="renamePerson(${p.id}, ${escHtml(JSON.stringify(p.name))})" title="Clicca per rinominare">${escHtml(p.name)}</span>
+        <label style="margin-left:auto;display:flex;gap:5px;align-items:center;font-size:0.72rem;color:var(--text-muted);cursor:pointer;" title="Lavora su tutti i progetti, anche i futuri">
+          <input type="checkbox" ${p.all_projects ? 'checked' : ''} onchange="togglePersonAll(${p.id}, this.checked)"> tutti i progetti</label>
+        <button class="hide-btn" style="opacity:.7;" onclick="deletePerson(${p.id}, ${escHtml(JSON.stringify(p.name))}, ${p.absences.length})" title="Elimina la persona">🗑</button>
+      </div>
+      ${_teamColorOpen === p.id ? `<div style="display:flex;gap:6px;margin:8px 0 0 22px;">${teamData.palette.map(c =>
+        `<span onclick="setPersonColor(${p.id}, '${c}')" style="width:18px;height:18px;border-radius:50%;background:${c};cursor:pointer;border:2px solid ${p.color === c ? 'var(--text)' : 'transparent'};"></span>`).join('')}</div>` : ''}
+      <div class="section-title" style="font-size:0.7rem;margin:12px 0 6px;">Progetti</div>
+      ${projectsHtml}
+      <div class="section-title" style="font-size:0.7rem;margin:14px 0 4px;">Assenze</div>
+      ${current.map(_absenceRow).join('') || '<div style="font-size:0.78rem;color:var(--text-dim);padding:2px 0 4px;">Nessuna assenza in programma.</div>'}
+      ${past.length ? `<details style="margin-top:2px;"><summary style="cursor:pointer;font-size:0.72rem;color:var(--text-dim);">Passate (${past.length})</summary>${past.slice().reverse().map(_absenceRow).join('')}</details>` : ''}
+      <form onsubmit="addAbsence(event, ${p.id})" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+        <input class="gantt-input" type="date" name="start" required style="width:9.5rem;" title="Dal">
+        <input class="gantt-input" type="date" name="end" style="width:9.5rem;" title="Al (vuoto = un solo giorno)">
+        <input class="gantt-input" name="description" placeholder="descrizione (ferie, trasferta…)" maxlength="80" style="flex:1;min-width:7rem;width:auto;">
+        <button class="gantt-btn-sm" type="submit">＋ Assenza</button>
+      </form>
+    </div>`;
+  }).join('');
+}
+
+// ── Clienti: pagina cliente/progetto ──────────────────────────────────────────
+let hubIndex = [];
+let hubSel = JSON.parse(localStorage.getItem('noted-hub-sel') || 'null');   // {cliente, project, noCliente, noProject}
+
+function openHub(cliente, project) {
+  hubSel = {cliente: cliente || null, project: project || null, noCliente: false, noProject: false};
+  localStorage.setItem('noted-hub-sel', JSON.stringify(hubSel));
+  switchTab('hub');
+}
+
+function selectHub(cliente, project, noCliente, noProject) {
+  hubSel = {cliente, project, noCliente: !!noCliente, noProject: !!noProject};
+  localStorage.setItem('noted-hub-sel', JSON.stringify(hubSel));
+  renderHubList();
+  loadHubDetail();
+}
+
+async function loadHub() {
+  try {
+    const res = await apiFetch('/api/hub');
+    hubIndex = await res.json();
+    renderHubList();
+    if (hubSel) loadHubDetail();
+  } catch (e) { console.error(e); }
+}
+
+function _hubBadges(x) {
+  return `${x.overdue ? `<span class="count-badge" style="background:rgba(248,113,113,0.18);color:var(--red);">${x.overdue} in ritardo</span>` : ''}`
+       + `${x.followups ? `<span class="count-badge" style="color:var(--yellow);">🔔 ${x.followups}</span>` : ''}`
+       + `<span class="count-badge">${x.open}</span>`;
+}
+
+function renderHubList() {
+  const box = document.getElementById('hub-list');
+  const f = (document.getElementById('hub-filter').value || '').trim().toLowerCase();
+  const isSel = (c, p) => hubSel && !!hubSel.noCliente === !c && (hubSel.cliente || null) === (c || null)
+    && (hubSel.project || null) === (p || null) && !!hubSel.noProject === (p === null && hubSel.noProject);
+  let html = '';
+  for (const c of hubIndex) {
+    const projects = c.projects.filter(p => !f || (c.cliente || 'senza cliente').toLowerCase().includes(f)
+      || (p.project || '').toLowerCase().includes(f));
+    if (f && !projects.length && !(c.cliente || 'senza cliente').toLowerCase().includes(f)) continue;
+    const cArg = c.cliente ? escHtml(JSON.stringify(c.cliente)) : 'null';
+    const clientSel = hubSel && !hubSel.project && !hubSel.noProject && (hubSel.cliente || null) === (c.cliente || null)
+      && !!hubSel.noCliente === !c.cliente;
+    html += `<div onclick="selectHub(${cArg}, null, ${!c.cliente}, false)"
+      style="display:flex;gap:6px;align-items:center;padding:6px 8px;margin-top:8px;border-radius:6px;cursor:pointer;font-weight:700;font-size:0.8rem;${clientSel ? 'background:var(--accent-dim);color:var(--accent);' : ''}">
+      <span style="flex:1;">${c.cliente ? '🏢 ' + escHtml(c.cliente) : 'Senza cliente'}</span>${_hubBadges(c)}</div>`;
+    for (const p of projects) {
+      const pArg = p.project ? escHtml(JSON.stringify(p.project)) : 'null';
+      const sel = hubSel && (hubSel.project || null) === (p.project || null) && (hubSel.cliente || null) === (c.cliente || null)
+        && (p.project || hubSel.noProject);
+      html += `<div onclick="selectHub(${cArg}, ${pArg}, ${!c.cliente}, ${!p.project})"
+        style="display:flex;gap:6px;align-items:center;padding:4px 8px 4px 22px;border-radius:6px;cursor:pointer;font-size:0.76rem;${sel ? 'background:var(--accent-dim);color:var(--accent);' : 'color:var(--text-muted);'}">
+        <span style="flex:1;">${p.project ? escHtml(p.project) : '(senza progetto)'}</span>${_hubBadges(p)}</div>`;
+    }
+  }
+  box.innerHTML = html || '<div class="empty">Nessun cliente o progetto. Scrivi una nota con <code>#progetto</code>.</div>';
+}
+
+function _hubQuery() {
+  const q = new URLSearchParams();
+  if (hubSel.cliente) q.set('cliente', hubSel.cliente);
+  if (hubSel.project) q.set('project', hubSel.project);
+  if (hubSel.noCliente) q.set('no_cliente', 'true');
+  if (hubSel.noProject) q.set('no_project', 'true');
+  return q.toString();
+}
+
+async function loadHubDetail() {
+  if (!hubSel) return;
+  const box = document.getElementById('hub-detail');
+  try {
+    const res = await apiFetch('/api/hub/detail?' + _hubQuery());
+    renderHubDetail(await res.json(), box);
+  } catch (e) { console.error(e); box.innerHTML = '<div class="empty">Errore nel caricamento.</div>'; }
+}
+
+function renderHubDetail(d, box) {
+  const today = window.NOTED_BOOT.today;
+  const title = [hubSel.cliente ? '🏢 ' + escHtml(hubSel.cliente) : (hubSel.noCliente ? 'Senza cliente' : ''),
+                 hubSel.project ? escHtml(hubSel.project) : (hubSel.noProject ? '(senza progetto)' : '')]
+    .filter(Boolean).join(' › ');
+  const st = d.stats;
+  const stat = (label, n, color) => `<span class="count-badge" style="padding:4px 10px;${color && n ? 'color:' + color + ';' : ''}">${label} <strong>${n}</strong></span>`;
+
+  let tasks = '';
+  let band = null;
+  for (const n of d.open) {
+    if (n.band !== band) {
+      band = n.band;
+      tasks += `<div class="section-title" style="font-size:0.76rem;margin:14px 0 4px;">${d.labels[band]}</div>`;
+    }
+    tasks += _noteCardHtml(n, today);
+  }
+  const section = (t, count, inner) => inner ? `
+    <div class="section-header" style="margin-top:18px;"><span class="section-title">${t}</span><span class="count-badge">${count}</span></div>${inner}` : '';
+  const links = d.links.map(l => `
+    <div style="display:flex;gap:8px;align-items:center;padding:5px 0;font-size:0.82rem;">
+      <span class="count-badge">${escHtml(l.source)}</span>
+      <a href="${escHtml(l.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--text);text-decoration:none;flex:1;" title="${escHtml(l.url)}">${escHtml(l.title)}</a>
+      ${l.project ? '' : ''}</div>`).join('');
+  const docs = d.docs.map(x => `
+    <div style="display:flex;gap:8px;align-items:center;padding:5px 0;font-size:0.82rem;">
+      <span>📎</span><a href="#" onclick="openDoc(${x.id});return false;" style="color:var(--text);text-decoration:none;flex:1;">${escHtml(x.orig_name)}</a>
+      <span style="color:var(--text-dim);font-size:0.7rem;">${escHtml(x.created_at.slice(0, 10))}</span></div>`).join('');
+  const decisions = d.decisions.map(x => `
+    <div style="display:flex;gap:8px;padding:5px 0;font-size:0.83rem;line-height:1.45;cursor:pointer;" onclick="openMeeting(${x.note_id})" title="Apri il meeting">
+      <span>📌</span><span style="flex:1;">${escHtml(x.text)}</span>
+      <span style="color:var(--text-dim);font-size:0.7rem;white-space:nowrap;">${escHtml(x.date.slice(5).split('-').reverse().join('/'))} · ${escHtml(x.meeting)}</span></div>`).join('');
+  const meetings = d.meetings.map(m => `
+    <div style="display:flex;gap:10px;align-items:baseline;padding:6px 0;cursor:pointer;border-bottom:1px solid var(--border);" onclick="openMeeting(${m.note_id})" title="Apri il meeting">
+      <span style="color:var(--text-dim);font-size:0.72rem;white-space:nowrap;">${escHtml(m.date.split('-').reverse().join('/'))}</span>
+      <div style="flex:1;min-width:0;">
+        <div style="font-weight:600;font-size:0.86rem;">📝 ${escHtml(m.title)}${hubSel && !hubSel.project && m.project ? ` <span class="project-badge" style="margin-left:4px;">${escHtml(m.project)}</span>` : ''}</div>
+        ${m.participants.length ? `<div style="font-size:0.72rem;color:var(--text-muted);">👥 ${escHtml(m.participants.join(', '))}</div>` : ''}
+        ${m.decisions.map(x => `<div style="font-size:0.76rem;color:var(--text-muted);">📌 ${escHtml(x.length > 120 ? x.slice(0, 119) + '…' : x)}</div>`).join('')}
+      </div>
+      <span class="count-badge">${m.decision_count} dec.</span><span class="count-badge">${m.action_count} az.</span>
+    </div>`).join('');
+  const plain = d.plain.map(n => _noteCardHtml(n, today)).join('');
+  const done = d.done.map(n => _noteCardHtml(n, today)).join('');
+
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <h2 style="margin:0;font-size:1.15rem;">${title}</h2>
+      <button class="gantt-btn-sm" onclick="openReport()" title="Report di avanzamento da inviare, esportabile in DOCX/PDF">📄 Report</button>
+      <button class="gantt-btn-sm" onclick="openMeeting(null, {cliente: hubSel.cliente, project: hubSel.project})" title="Registra un meeting di questo cliente/progetto">📝 Nuovo meeting</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        ${stat('Aperte', st.open)}${stat('In ritardo', st.overdue, 'var(--red)')}${stat('Da sollecitare', st.followups, 'var(--yellow)')}
+        ${stat('In attesa/bloccate', st.waiting)}${stat('Fatte', st.done)}
+        ${st.next_due ? `<span class="count-badge" style="padding:4px 10px;">Prossima scadenza <strong>${st.next_due}</strong></span>` : ''}
+      </div>
+    </div>
+    ${(d.absences || []).length ? `<div style="font-size:0.78rem;color:var(--text-muted);margin:10px 0 0;line-height:1.7;">
+      🌴 <strong>Assenze di chi lavora qui:</strong> ${d.absences.map(a => `<span class="count-badge" style="padding:3px 9px;border-left:3px solid ${a.color || '#8b93d6'};">${escHtml(a.person)}${a.description ? ' (' + escHtml(a.description) + ')' : ''} · ${a.start_date.slice(8, 10)}/${a.start_date.slice(5, 7)}${a.end_date !== a.start_date ? '–' + a.end_date.slice(8, 10) + '/' + a.end_date.slice(5, 7) : ''}</span>`).join(' ')}</div>` : ''}
+    <div style="display:flex;gap:6px;margin:12px 0 4px;">
+      <input class="gantt-input" id="hub-add-input" style="flex:1;width:auto;min-width:0;padding:8px 12px;"
+             placeholder="＋ Nuova attività per ${hubSel.project ? 'questo progetto' : 'questo cliente'}… (@persona !alta venerdì)"
+             onkeydown="if(event.key==='Enter') addHubTask()">
+    </div>
+    <div style="display:flex;gap:6px;margin:6px 0 8px;">
+      <input class="gantt-input" id="hub-ask-input" style="flex:1;width:auto;min-width:0;padding:8px 12px;"
+             placeholder="🔎 Chiedi su ${hubSel.project ? 'questo progetto' : 'questo cliente'}… (es. cosa abbiamo deciso?)"
+             onkeydown="if(event.key==='Enter') askHub()">
+      <button class="gantt-btn" style="width:auto;flex:none;padding:8px 16px;" onclick="askHub()">Chiedi</button>
+    </div>
+    <div id="hub-ask-answer" style="display:none;margin-bottom:12px;padding:12px 14px;background:var(--surface);border:1px solid var(--border);border-radius:8px;font-size:0.85rem;line-height:1.5;"></div>
+    ${d.open.length ? tasks : '<div class="empty" style="margin-top:14px;">Nessuna attività aperta. 🎉</div>'}
+    ${section('🗓 Meeting', d.meetings.length, meetings)}
+    ${section('📌 Decisioni', d.decisions.length, decisions)}
+    ${section('🔗 Link', d.links.length, links)}
+    ${section('📎 Documenti', d.docs.length, docs)}
+    ${section('📝 Appunti recenti', d.plain.length, plain)}
+    ${d.done.length ? `<details style="margin-top:18px;"><summary style="cursor:pointer;font-size:0.8rem;color:var(--text-muted);">✅ Completate di recente (${d.done.length})</summary>${done}</details>` : ''}`;
+}
+
+// ── Report di avanzamento (cliente/progetto) ──────────────────────────────────
+const REPORT_SECTIONS = [
+  ['done', 'Completato'], ['wip', 'In corso'], ['waiting', 'In attesa / bloccate'],
+  ['overdue', 'In ritardo'], ['upcoming', 'Prossime scadenze'], ['decisions', 'Decisioni dai meeting'], ['notes', 'Appunti'],
+];
+let _reportFilename = 'report';
+
+function openReport() {
+  document.getElementById('report-modal')?.remove();
+  const overlay = document.createElement('div');
+  overlay.id = 'report-modal';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;z-index:2000;';
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+  overlay.innerHTML = `
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:20px;max-width:760px;width:94%;max-height:92vh;overflow-y:auto;">
+      <div style="display:flex;align-items:center;margin-bottom:10px;">
+        <span style="font-weight:700;">📄 Report di avanzamento</span>
+        <button onclick="document.getElementById('report-modal').remove()" style="margin-left:auto;background:none;border:none;color:var(--text-muted);font-size:1.1rem;cursor:pointer;">✕</button>
+      </div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:0.8rem;margin-bottom:8px;">
+        <label>Periodo
+          <select id="report-days" class="gantt-zoom-btn" onchange="loadReport()">
+            <option value="7">ultimi 7 giorni</option><option value="14">ultimi 14 giorni</option>
+            <option value="30">ultimi 30 giorni</option>
+          </select></label>
+        ${REPORT_SECTIONS.map(([k, l]) => `<label style="display:flex;gap:4px;align-items:center;"><input type="checkbox" class="report-sec" value="${k}" checked onchange="loadReport()"> ${l}</label>`).join('')}
+        <label style="display:flex;gap:4px;align-items:center;"><input type="checkbox" id="report-updates" checked onchange="loadReport()"> Ultimo aggiornamento di ogni task</label>
+      </div>
+      <div style="font-size:0.7rem;color:var(--text-dim);margin-bottom:6px;">Riletto e ritoccabile qui sotto prima dell'invio. Se cambi periodo o sezioni il testo viene rigenerato (le tue modifiche si perdono).</div>
+      <textarea id="report-text" spellcheck="false" style="width:100%;min-height:340px;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:ui-monospace,Menlo,monospace;font-size:0.8rem;padding:10px;resize:vertical;"></textarea>
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+        <button class="gantt-btn" style="width:auto;padding:6px 14px;" onclick="copyReport()">📋 Copia</button>
+        <button class="gantt-btn" style="width:auto;padding:6px 14px;" onclick="exportReport('docx')">⬇ Word (.docx)</button>
+        <button class="gantt-btn" style="width:auto;padding:6px 14px;" onclick="exportReport('pdf')">🖨 PDF</button>
+        <button class="gantt-btn-sm" onclick="exportReport('md')">⬇ Markdown</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  loadReport();
+}
+
+async function loadReport() {
+  const q = new URLSearchParams(_hubQuery());
+  q.set('days', document.getElementById('report-days').value);
+  q.set('sections', [...document.querySelectorAll('.report-sec:checked')].map(c => c.value).join(','));
+  q.set('updates', document.getElementById('report-updates').checked ? 'true' : 'false');
+  const area = document.getElementById('report-text');
+  try {
+    const res = await apiFetch('/api/hub/report?' + q.toString());
+    if (!res.ok) throw new Error();
+    const data = await res.json();
+    area.value = data.markdown;
+    _reportFilename = data.filename;
+  } catch { area.value = 'Errore nella generazione del report.'; }
+}
+
+function copyReport() {
+  navigator.clipboard.writeText(document.getElementById('report-text').value)
+    .then(() => toast('Report copiato', 'success')).catch(() => toast('Errore copia', 'error'));
+}
+
+// Stesso export dell'Editor (DOCX/PDF/MD) applicato al testo del report
+async function exportReport(format) {
+  const content = document.getElementById('report-text').value.trim();
+  if (!content) { toast('Report vuoto', 'info'); return; }
+  try {
+    const res = await fetch(`/api/editor/export/${format}`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({content, filename: _reportFilename}),
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || 'Errore export');
+    if (format === 'pdf') {                       // si apre la finestra di stampa → "Salva come PDF"
+      const win = window.open('', '_blank');
+      win.document.write(await res.text());
+      win.document.close();
+      return;
+    }
+    const blob = await res.blob();
+    const m = (res.headers.get('content-disposition') || '').match(/filename="?([^"]+)"?/);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = m ? m[1] : `${_reportFilename}.${format}`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast(`${format.toUpperCase()} scaricato`, 'success');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+function _hubScope() {
+  const s = {};
+  if (hubSel.cliente) s.cliente = hubSel.cliente;
+  if (hubSel.project) s.project = hubSel.project;
+  return s;
+}
+
+async function askHub() { return _askInto('hub-ask-input', 'hub-ask-answer', _hubScope()); }
+
+// Nuova attività già dentro il cliente/progetto aperto (la sintassi rapida funziona, tranne #…)
+async function addHubTask() {
+  const input = document.getElementById('hub-add-input');
+  const text = input.value.trim();
+  if (!text) return;
+  const q = await quickParse(text);
+  const parsed = q && q.recognized ? q : null;
+  const body = {
+    content: parsed ? parsed.content : text,
+    cliente: hubSel.cliente || (parsed && parsed.cliente) || null,
+    project: hubSel.project || (parsed && parsed.project) || null,
+    assignee: parsed ? parsed.assignee : null,
+    priority: (parsed && parsed.priority) || 'medium',
+    start_date: parsed ? parsed.start_date : null,
+    due_date: parsed ? parsed.due_date : null,
+    followup_date: parsed ? parsed.followup_date : null,
+    recurrence: parsed ? parsed.recurrence : null,
+    status: parsed ? (parsed.status !== null || /(^|\s)\/nota(\s|$)/i.test(text) ? parsed.status : 'todo') : 'todo',
+  };
+  const res = await apiFetch('/api/notes', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  if (!res.ok) { toast('Errore nel salvataggio', 'error'); return; }
+  const created = await res.json();
+  input.value = '';
+  toast('Attività aggiunta', 'success');
+  if (created.warnings && created.warnings.length) toast('⚠️ ' + created.warnings.join(' · '), 'error');
+  loadHub();
 }
 
 // ── Link: raccoglitore per cliente/progetto ───────────────────────────────────
@@ -1036,7 +1554,7 @@ function _linkRowHtml(l) {
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:3px;font-size:0.7rem;color:var(--text-dim);">
           <span class="count-badge">${escHtml(l.source)}</span>${ctxBadges}
           <span>${escHtml(l.created_at.slice(0, 10))}</span>
-          ${l.note_id ? `<span title="Trovato in una nota">📝 da nota #${l.note_id}</span>` : ''}
+          ${l.note_id ? `<span title="Collegato a una nota">📝 nota #${l.note_id}</span>` : ''}
         </div>
       </div>
       <button class="hide-btn" onclick="window.open(${escHtml(JSON.stringify(l.url))},'_blank','noopener')" title="Apri">↗</button>
@@ -1151,20 +1669,46 @@ function renderOverview(o) {
   const list = (title, notes) => notes.length ? `
     <div class="section-header" style="margin-top:14px;"><span class="section-title" style="font-size:0.78rem;">${title}</span>
     <span class="count-badge">${notes.length}</span></div>${notes.map(n => _noteCardHtml(n, today)).join('')}` : '';
-  box.innerHTML = `
+  // un task da sollecitare compare solo lì, non anche in "In attesa"/"Ferme"
+  const fuIds = new Set((o.followups || []).map(n => n.id));
+  ['wip', 'waiting', 'stale'].forEach(k => { o[k] = o[k].filter(n => !fuIds.has(n.id)); });
+  const followups = (o.followups || []).length ? `
+    <div class="section-header" style="margin-top:6px;"><span class="section-title" style="font-size:0.78rem;color:var(--yellow);">🔔 Da sollecitare</span>
+    <span class="count-badge">${o.followups.length}</span></div>
+    ${o.followups.map(n => _noteCardHtml(n, today) + `
+      <div style="display:flex;gap:6px;margin:-4px 0 10px 4px;">
+        <button class="gantt-btn-sm" onclick="followupAnswered(${n.id})" title="Ha risposto: toglie il sollecito e riporta il task a 'da fare'">✓ Ha risposto</button>
+        <button class="gantt-btn-sm" onclick="snoozeFollowup(${n.id}, 1)" title="Ripropone domani">+1 gg</button>
+        <button class="gantt-btn-sm" onclick="snoozeFollowup(${n.id}, 3)" title="Ripropone tra 3 giorni">+3 gg</button>
+        <button class="gantt-btn-sm" onclick="snoozeFollowup(${n.id}, 7)" title="Ripropone tra una settimana">+1 sett</button>
+      </div>`).join('')}` : '';
+  const fd = iso => iso.slice(8, 10) + '/' + iso.slice(5, 7);
+  const absentHtml = (o.absent || []).length ? `
+    <div style="font-size:0.8rem;color:var(--text-muted);margin:2px 0 10px;line-height:1.7;">
+      🌴 <strong>Assenti:</strong> ${o.absent.map(a => `<span class="count-badge" style="padding:3px 9px;border-left:3px solid ${a.color || '#8b93d6'};">${escHtml(a.person)}${a.description ? ' (' + escHtml(a.description) + ')' : ''} · ${a.now ? 'fino al ' + fd(a.end_date) : 'dal ' + fd(a.start_date) + (a.end_date !== a.start_date ? ' al ' + fd(a.end_date) : '')}</span>`).join(' ')}
+    </div>` : '';
+  box.innerHTML = absentHtml + followups + `
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
       ${chip('📥 Da classificare', o.inbox_count, 'board')}
       ${chip('Aperte', o.open_count, 'board')}
-      ${o.projects.map(p => chip(escHtml(p.name), p.open)).join('')}
+      ${o.projects.map(p => `<span class="count-badge" style="cursor:pointer;padding:4px 10px;" onclick='openHub(null, ${escHtml(JSON.stringify(p.name))})' title="Apri la pagina del progetto">${escHtml(p.name)} <strong>${p.open}</strong></span>`).join('')}
     </div>
     ${list('🔄 In corso', o.wip)}
     ${list('⏳ In attesa / bloccate', o.waiting)}
-    ${list('💤 Ferme da oltre 7 giorni', o.stale)}`;
+    ${o.stale_count ? `
+      <div class="section-header" style="margin-top:14px;">
+        <span class="section-title" style="font-size:0.78rem;">💤 Ferme da oltre 7 giorni</span>
+        <span class="count-badge">${o.stale_count}</span>
+        <button class="gantt-btn-sm" style="margin-left:auto;" onclick="openCleanup()" title="Rivedi i task fermi uno per uno: decidi tu cosa farne">🧹 Rivedi${o.stale_count > o.stale.length ? ` tutti (${o.stale_count})` : ''}</button>
+      </div>${o.stale.map(n => _noteCardHtml(n, today)).join('')}` : ''}`;
 }
 
-async function askNotes() {
-  const input = document.getElementById('ask-input');
-  const out = document.getElementById('ask-answer');
+async function askNotes() { return _askInto('ask-input', 'ask-answer', {}); }
+
+// Domanda alle note, opzionalmente limitata a un cliente/progetto (scope).
+async function _askInto(inputId, outId, scope) {
+  const input = document.getElementById(inputId);
+  const out = document.getElementById(outId);
   const q = input.value.trim();
   if (!q) return;
   out.style.display = 'block';
@@ -1172,7 +1716,7 @@ async function askNotes() {
   try {
     const res = await apiFetch('/api/ask', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({question: q}),
+      body: JSON.stringify({question: q, ...scope}),
     });
     const raw = await res.text();
     let data = {};
@@ -1215,14 +1759,20 @@ function _showTaskProposals(noteId, data) {
   overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
   window._taskProposals = data;
   overlay.innerHTML = `
-    <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:20px;max-width:520px;width:90%;max-height:85vh;overflow-y:auto;">
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:20px;max-width:640px;width:92%;max-height:85vh;overflow-y:auto;">
       <div style="font-weight:700;margin-bottom:4px;">🧩 Attività proposte</div>
-      <div style="font-size:0.72rem;color:var(--text-muted);margin-bottom:12px;">Suggerite dall'AI locale dal testo della nota #${noteId}. Deseleziona o modifica prima di creare.${data.project ? ` Erediteranno il progetto <strong>${escHtml(data.project)}</strong>.` : ''}</div>
+      <div style="font-size:0.72rem;color:var(--text-muted);margin-bottom:12px;">${data.hint || `Suggerite dall'AI locale dal testo della nota #${noteId}.`} Deseleziona o modifica prima di creare.${data.project ? ` Erediteranno il progetto <strong>${escHtml(data.project)}</strong>.` : ''}</div>
       ${data.tasks.map((t, i) => `
-        <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
-          <input type="checkbox" id="tp-chk-${i}" checked>
-          <input class="gantt-input" id="tp-title-${i}" value="${escHtml(t.title)}" style="flex:1;">
-          <input type="date" class="gantt-input" id="tp-due-${i}" value="${t.due_date || ''}">
+        <div style="margin-bottom:10px;">
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input type="checkbox" id="tp-chk-${i}" checked>
+            <input class="gantt-input" id="tp-title-${i}" value="${escHtml(t.title)}" style="flex:1;width:auto;min-width:0;">
+            <input type="date" class="gantt-input" id="tp-due-${i}" value="${t.due_date || ''}" style="width:150px;flex:none;" title="Scadenza (facoltativa)">
+          </div>
+          ${(t.assignee || t.priority === 'high' || t.priority === 'low') ? `<div style="margin:3px 0 0 26px;font-size:0.7rem;color:var(--text-muted);display:flex;gap:6px;">
+            ${t.assignee ? `<span class="count-badge">👤 ${t.assignee.split(',').map(a => '@' + escHtml(a)).join(' ')}</span>` : ''}
+            ${t.priority === 'high' ? '<span class="count-badge">❗ priorità alta</span>' : (t.priority === 'low' ? '<span class="count-badge">priorità bassa</span>' : '')}
+          </div>` : ''}
         </div>`).join('')}
       <div style="display:flex;gap:8px;margin-top:14px;">
         <button class="gantt-btn" style="width:auto;padding:6px 16px;" onclick="createProposedTasks()">Crea selezionate</button>
@@ -1245,6 +1795,7 @@ async function createProposedTasks() {
         content: title, status: 'todo', priority: data.tasks[i].priority,
         due_date: document.getElementById(`tp-due-${i}`).value || null,
         cliente: data.cliente || null, project: data.project || null,
+        assignee: data.tasks[i].assignee || null,
       }),
     });
     if (res.ok) created++;
@@ -1318,10 +1869,85 @@ textarea.addEventListener('keydown', e => {
   setTimeout(() => { textarea.style.height = 'auto'; textarea.style.height = textarea.scrollHeight + 'px'; }, 0);
 });
 
+// ── Inserimento rapido: #progetto @persona !alta venerdì … ────────────────────
+async function quickParse(text) {
+  try {
+    const res = await apiFetch('/api/quick-parse', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text}),
+    });
+    return res.ok ? await res.json() : null;
+  } catch { return null; }
+}
+
+function _fmtDay(iso) {
+  const d = new Date(iso + 'T00:00:00');
+  return d.toLocaleDateString('it-IT', {weekday: 'short', day: '2-digit', month: '2-digit'});
+}
+
+const _STATUS_IT = {todo: 'da fare', wip: 'in corso', waiting: 'in attesa', blocked: 'bloccato', done: 'fatto'};
+
+function _quickChips(q) {
+  const chip = (t, extra = '') => `<span class="count-badge" style="padding:3px 9px;${extra}">${t}</span>`;
+  const isNew = 'color:var(--accent);';
+  const chips = [];
+  if (q.cliente) chips.push(chip(`🏢 ${escHtml(q.cliente)}${q.new_cliente ? ' · nuovo' : ''}`, q.new_cliente ? isNew : ''));
+  if (q.project) chips.push(chip(`📁 ${escHtml(q.project)}${q.new_project ? ' · nuovo' : ''}`, q.new_project ? isNew : ''));
+  if (q.assignee) chips.push(chip('👤 ' + q.assignee.split(',').map(a => '@' + escHtml(a)).join(' ')));
+  if (q.start_date) chips.push(chip(`🚀 ${_fmtDay(q.start_date)}`));
+  if (q.due_date) chips.push(chip(`📅 ${_fmtDay(q.due_date)}`));
+  if (q.followup_date) chips.push(chip(`🔔 sollecito ${_fmtDay(q.followup_date)}`));
+  if (q.recurrence) chips.push(chip(`🔁 ${escHtml(q.recurrence_label || q.recurrence)}`, 'color:var(--accent);'));
+  if (q.priority) chips.push(chip(`❗ ${q.priority === 'high' ? 'alta' : q.priority === 'low' ? 'bassa' : 'media'}`));
+  chips.push(chip(q.status ? `▶ ${_STATUS_IT[q.status] || q.status}` : '📝 appunto'));
+  (q.warnings || []).forEach(w => chips.push(chip('⚠️ ' + escHtml(w), 'color:var(--red);')));
+  return chips.join('');
+}
+
+let _quickTimer = null, _quickSeq = 0;
+function updateQuickPreview() {
+  clearTimeout(_quickTimer);
+  const box = document.getElementById('quick-preview');
+  const text = textarea.value.trim();
+  if (!text) { box.style.display = 'none'; return; }
+  _quickTimer = setTimeout(async () => {
+    const seq = ++_quickSeq;
+    const q = await quickParse(text);
+    if (seq !== _quickSeq) return;              // risposta superata da una digitazione più recente
+    if (!q || !q.recognized) { box.style.display = 'none'; return; }
+    box.innerHTML = _quickChips(q);
+    box.style.display = 'flex';
+  }, 250);
+}
+textarea.addEventListener('input', updateQuickPreview);
+
+// Applica quanto riconosciuto ai campi del modulo: i campi già compilati a mano vincono sempre.
+let _quickRecurrence = null;
+let _quickFollowup = null;   // il modulo non ha un campo sollecito: la data riconosciuta viaggia da qui
+function _applyQuick(q) {
+  _quickFollowup = q.followup_date || null;
+  _quickRecurrence = q.recurrence || null;
+  const setIfEmpty = (id, v) => { const el = document.getElementById(id); if (v && !el.value.trim()) el.value = v; };
+  setIfEmpty('note-cliente', q.cliente);
+  setIfEmpty('note-project', q.project);
+  setIfEmpty('note-start', q.start_date);
+  setIfEmpty('note-due', q.due_date);
+  setIfEmpty('note-status', q.status);
+  if (q.assignee) {
+    const el = document.getElementById('note-assignee');
+    el.value = _mergeAssignees(el.value, q.assignee.split(','));
+  }
+  const prio = document.getElementById('note-priority');
+  if (q.priority && prio.value === 'medium') prio.value = q.priority;
+  return q.content;
+}
+
 document.getElementById('add-form').addEventListener('submit', async e => {
   e.preventDefault();
   let content = textarea.value.trim();
   if (!content) return;
+  _quickFollowup = null; _quickRecurrence = null;   // mai riusare i valori di un invio precedente fallito
+  const quick = await quickParse(content);
+  if (quick && quick.recognized) content = _applyQuick(quick);
 
   const btn = document.getElementById('add-btn');
   btn.disabled = true;
@@ -1375,14 +2001,19 @@ document.getElementById('add-form').addEventListener('submit', async e => {
         priority: document.getElementById('note-priority').value,
         start_date: document.getElementById('note-start').value || null,
         due_date: document.getElementById('note-due').value || null,
+        followup_date: _quickFollowup,
+        recurrence: _quickRecurrence,
         status: document.getElementById('note-status').value || null,
         ..._resolveStreamLink(document.getElementById('note-stream').value),
       })
     });
     if (!res.ok) throw new Error();
     const newNote = await res.json();
+    if (newNote.warnings && newNote.warnings.length) toast('⚠️ ' + newNote.warnings.join(' · '), 'error');
+    _quickFollowup = null; _quickRecurrence = null;
     textarea.value = '';
     textarea.style.height = 'auto';
+    document.getElementById('quick-preview').style.display = 'none';
     document.getElementById('note-tag').value = '';
     document.getElementById('note-cliente').value = '';
     document.getElementById('note-project').value = '';
@@ -1419,7 +2050,7 @@ async function deleteNote(id) {
 }
 
 // ── Inline edit ──────────────────────────────────────────────────────────────
-const STATUS_CYCLE = [null, 'backlog', 'todo', 'discuss', 'wip', 'waiting', 'blocked', 'done'];
+const STATUS_CYCLE = [null, 'todo', 'wip', 'waiting', 'blocked', 'done'];
 
 // .textContent ignora i confini di blocco (<div>/<br>) che il browser crea
 // incollando testo multi-riga o con Maiusc+Invio in un contenteditable —
@@ -1485,8 +2116,9 @@ async function cycleStatus(noteId, currentStatus) {
   const idx = STATUS_CYCLE.indexOf(currentStatus || null);
   const next = STATUS_CYCLE[(idx + 1) % STATUS_CYCLE.length];
   try {
-    await patchNote(noteId, { status: next === null ? '' : next });
-    toast(next ? `Stato: ${next}` : 'Stato rimosso');
+    const updated = await patchNote(noteId, { status: next === null ? '' : next });
+    if (updated.next_occurrence) toast(`🔁 Fatto. Prossima: ${updated.next_occurrence.due_date}`, 'success');
+    else toast(next ? `Stato: ${next}` : 'Stato rimosso');
     await reloadActiveView();
   } catch { toast('Errore aggiornamento stato', 'error'); }
 }
@@ -1518,14 +2150,438 @@ function editDue(el, noteId, currentDue) {
       await patchNote(noteId, { due_date: val || '' });
       toast(val ? `Scadenza: ${val}` : 'Scadenza rimossa');
     } catch { toast('Errore aggiornamento scadenza', 'error'); }
-    await loadNotes();
+    await reloadActiveView();
   }
-  const reload = () => activeTab === 'activity' ? loadActivity() : loadNotes();
   input.onblur = save;
   input.onkeydown = e => {
     if (e.key === 'Enter') input.blur();
-    if (e.key === 'Escape') reload();
+    if (e.key === 'Escape') { input.onblur = null; reloadActiveView(); }
   };
+}
+
+// ── Meeting: partecipanti, appunti, decisioni, azioni ──────────────────────────
+let _meetingRawNotes = null;   // testo degli appunti prima della strutturazione AI (per ripristinarlo)
+
+async function openMeeting(noteId, defaults) {
+  document.getElementById('meeting-modal')?.remove();
+  let m = {title: '', participants: [], notes: '', decisions: [], actions: []};
+  let cliente = (defaults && defaults.cliente) || document.getElementById('note-cliente')?.value.trim() || '';
+  let project = (defaults && defaults.project) || document.getElementById('note-project')?.value.trim() || '';
+  if (noteId) {
+    const res = await apiFetch(`/api/meeting/${noteId}`);
+    if (!res.ok) { toast('Meeting non trovato', 'error'); return; }
+    const data = await res.json();
+    m = data.meeting; cliente = data.note.cliente || ''; project = data.note.project || '';
+  }
+  _meetingRawNotes = null;
+  const today = new Date().toISOString().slice(0, 10);
+  const field = (id, label, value, extra = '') => `
+    <label style="display:flex;flex-direction:column;gap:3px;font-size:0.7rem;color:var(--text-dim);text-transform:uppercase;letter-spacing:0.04em;${extra}">${label}
+      <input class="gantt-input" id="${id}" value="${escHtml(value)}" autocomplete="off" style="text-transform:none;letter-spacing:0;font-size:0.85rem;"></label>`;
+  const area = (id, label, value, rows, hint) => `
+    <label style="display:flex;flex-direction:column;gap:3px;font-size:0.7rem;color:var(--text-dim);text-transform:uppercase;letter-spacing:0.04em;margin-top:10px;">
+      <span>${label} <span style="text-transform:none;letter-spacing:0;color:var(--text-dim);opacity:.8;">${hint || ''}</span></span>
+      <textarea id="${id}" rows="${rows}" style="text-transform:none;letter-spacing:0;background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:inherit;font-size:0.85rem;line-height:1.5;padding:8px 10px;resize:vertical;">${escHtml(value)}</textarea></label>`;
+  const overlay = document.createElement('div');
+  overlay.id = 'meeting-modal';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;z-index:2000;';
+  overlay.onmousedown = (e) => { if (e.target === overlay) overlay.dataset.close = '1'; else delete overlay.dataset.close; };
+  overlay.onclick = (e) => { if (e.target === overlay && overlay.dataset.close) overlay.remove(); };
+  overlay.innerHTML = `
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:20px;max-width:720px;width:95%;max-height:94vh;overflow-y:auto;">
+      <div style="display:flex;align-items:center;margin-bottom:12px;">
+        <span style="font-weight:700;">📝 ${noteId ? 'Meeting' : 'Nuovo meeting'}</span>
+        <button onclick="document.getElementById('meeting-modal').remove()" style="margin-left:auto;background:none;border:none;color:var(--text-muted);font-size:1.1rem;cursor:pointer;">✕</button>
+      </div>
+      <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px;">
+        ${field('mt-title', 'Titolo', m.title === 'Meeting' && !noteId ? '' : m.title)}
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:0.7rem;color:var(--text-dim);text-transform:uppercase;letter-spacing:0.04em;">Data
+          <input class="gantt-input" type="date" id="mt-date" value="${today}" ${noteId ? 'disabled title="La data del meeting non si cambia"' : ''}></label>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:10px;margin-top:10px;">
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:0.7rem;color:var(--text-dim);text-transform:uppercase;letter-spacing:0.04em;">Cliente
+          <input class="gantt-input" id="mt-cliente" list="cliente-datalist" value="${escHtml(cliente)}" autocomplete="off" oninput="_refreshProjectDatalist()" style="font-size:0.85rem;"></label>
+        <label style="display:flex;flex-direction:column;gap:3px;font-size:0.7rem;color:var(--text-dim);text-transform:uppercase;letter-spacing:0.04em;">Progetto
+          <input class="gantt-input" id="mt-project" list="project-datalist" value="${escHtml(project)}" autocomplete="off" onfocus="_refreshProjectDatalist()" style="font-size:0.85rem;"></label>
+        ${field('mt-people', 'Partecipanti', m.participants.join(', '))}
+      </div>
+      ${area('mt-notes', 'Appunti', m.notes, 8, '(anche disordinati: incolla tutto qui)')}
+      <div style="display:flex;gap:8px;align-items:center;margin:6px 0 0;">
+        <button class="gantt-btn-sm" id="mt-ai-btn" onclick="meetingStructureAI()" title="Divide gli appunti in decisioni, azioni e partecipanti con l'AI locale: la proposta si rivede prima di salvare">✨ Struttura con AI</button>
+        <button class="gantt-btn-sm" id="mt-undo-btn" onclick="meetingUndoAI()" style="display:none;">↩ Ripristina il testo originale</button>
+      </div>
+      ${area('mt-decisions', '📌 Decisioni', m.decisions.join('\n'), 3, '(una per riga)')}
+      ${area('mt-actions', '✅ Azioni', m.actions.join('\n'), 3, '(una per riga — @persona, !alta, venerdì funzionano)')}
+      <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap;">
+        <button class="gantt-btn" style="width:auto;padding:6px 16px;" onclick="saveMeeting(${noteId || 'null'}, false)">Salva</button>
+        <button class="gantt-btn" style="width:auto;padding:6px 16px;" onclick="saveMeeting(${noteId || 'null'}, true)" title="Salva e propone un'attività per ogni azione (da confermare)">Salva e crea attività dalle azioni</button>
+        <button class="gantt-btn-sm" onclick="document.getElementById('meeting-modal').remove()">Annulla</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  document.getElementById(noteId ? 'mt-notes' : 'mt-title').focus();
+}
+
+async function meetingStructureAI() {
+  const notes = document.getElementById('mt-notes');
+  const text = notes.value.trim();
+  if (!text) { toast('Scrivi o incolla prima gli appunti', 'info'); return; }
+  const btn = document.getElementById('mt-ai-btn');
+  btn.textContent = '⏳ Elaboro…'; btn.disabled = true;
+  try {
+    const res = await apiFetch('/api/meeting/structure', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text}),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Errore');
+    _meetingRawNotes = notes.value;                          // si può sempre tornare indietro
+    notes.value = data.notes;
+    const merge = (id, items) => {                           // aggiunge, non sovrascrive ciò che c'è già
+      const el = document.getElementById(id);
+      const have = el.value.split('\n').map(l => l.trim()).filter(Boolean);
+      el.value = [...have, ...items.filter(i => !have.includes(i))].join('\n');
+    };
+    merge('mt-decisions', data.decisions);
+    merge('mt-actions', data.actions);
+    const people = document.getElementById('mt-people');
+    if (!people.value.trim() && data.participants.length) people.value = data.participants.join(', ');
+    document.getElementById('mt-undo-btn').style.display = '';
+    toast('Proposta pronta: controlla decisioni e azioni prima di salvare', 'success');
+  } catch (e) { toast(e.message || 'AI non disponibile', 'error'); }
+  finally { btn.textContent = '✨ Struttura con AI'; btn.disabled = false; }
+}
+
+function meetingUndoAI() {
+  if (_meetingRawNotes === null) return;
+  document.getElementById('mt-notes').value = _meetingRawNotes;     // decisioni/azioni proposte restano modificabili a mano
+  _meetingRawNotes = null;
+  document.getElementById('mt-undo-btn').style.display = 'none';
+}
+
+async function saveMeeting(noteId, thenTasks) {
+  const v = id => document.getElementById(id).value;
+  const body = {
+    title: v('mt-title'), participants: v('mt-people'), notes: v('mt-notes'),
+    decisions: v('mt-decisions'), actions: v('mt-actions'),
+    cliente: v('mt-cliente').trim() || null, project: v('mt-project').trim() || null,
+    created_on: noteId ? null : v('mt-date'),
+  };
+  const res = await apiFetch(noteId ? `/api/meeting/${noteId}` : '/api/meeting', {
+    method: noteId ? 'PUT' : 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+  });
+  if (!res.ok) { toast((await res.json().catch(() => ({}))).detail || 'Errore salvataggio', 'error'); return; }
+  const note = await res.json();
+  document.getElementById('meeting-modal').remove();
+  toast('Meeting salvato — lo trovi in Clienti', 'success');
+  if (thenTasks) await meetingActionsToTasks(note);
+  reloadActiveView();
+}
+
+// Un'attività proposta per ogni azione; la sintassi rapida (@persona !alta venerdì) viene interpretata.
+async function meetingActionsToTasks(note) {
+  const actions = note.meeting ? (await (await apiFetch(`/api/meeting/${note.id}`)).json()).meeting.actions : [];
+  if (!actions.length) { toast('Nessuna azione da trasformare in attività', 'info'); return; }
+  const parsed = await Promise.all(actions.map(a => quickParse(a)));
+  const tasks = actions.map((a, i) => {
+    const q = parsed[i] && parsed[i].recognized ? parsed[i] : null;
+    return {title: q ? q.content : a, due_date: q ? q.due_date : null,
+            priority: (q && q.priority) || 'medium', assignee: q ? q.assignee : null};
+  });
+  _showTaskProposals(note.id, {tasks, cliente: note.cliente, project: note.project,
+    hint: `Una per ogni azione del meeting "${note.meeting.title}".`});
+}
+
+// ── Pulizia dei task fermi: la vista mostra, tu decidi ─────────────────────────
+async function openCleanup() {
+  document.getElementById('cleanup-modal')?.remove();
+  const overlay = document.createElement('div');
+  overlay.id = 'cleanup-modal';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;z-index:2000;';
+  overlay.onmousedown = (e) => { if (e.target === overlay) overlay.dataset.close = '1'; else delete overlay.dataset.close; };
+  overlay.onclick = (e) => { if (e.target === overlay && overlay.dataset.close) overlay.remove(); };
+  overlay.innerHTML = `
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:20px;max-width:760px;width:95%;max-height:92vh;display:flex;flex-direction:column;">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;">
+        <span style="font-weight:700;">🧹 Task fermi</span>
+        <span class="count-badge" id="cleanup-count">…</span>
+        <button class="gantt-btn-sm" onclick="loadCleanup()" title="Ricarica l'elenco">↻</button>
+        <button onclick="document.getElementById('cleanup-modal').remove(); reloadActiveView();" style="margin-left:auto;background:none;border:none;color:var(--text-muted);font-size:1.1rem;cursor:pointer;">✕</button>
+      </div>
+      <div style="font-size:0.72rem;color:var(--text-muted);margin-bottom:10px;line-height:1.45;">
+        Task aperti che non tocchi da oltre 7 giorni. <strong>Non cambia nulla finché non scegli tu</strong>:
+        "Ancora attivo" li toglie da qui per un'altra settimana, "Rimanda" li fa tornare in Oggi alla data scelta.</div>
+      <div id="cleanup-list" style="overflow-y:auto;"></div>
+    </div>`;
+  document.body.appendChild(overlay);
+  await loadCleanup();
+}
+
+async function loadCleanup() {
+  const box = document.getElementById('cleanup-list');
+  if (!box) return;
+  try {
+    const res = await apiFetch('/api/stale');
+    renderCleanup(await res.json());
+  } catch { box.innerHTML = '<div class="empty">Errore nel caricamento.</div>'; }
+}
+
+function _cleanupRowHtml(n) {
+  const badge = (t, extra = '') => `<span class="count-badge" style="${extra}">${t}</span>`;
+  const meta = [
+    badge(`💤 fermo da ${n.idle_days} giorni`, 'color:var(--yellow);'),
+    n.cliente ? badge('🏢 ' + escHtml(n.cliente)) : '', n.project ? badge(escHtml(n.project)) : '',
+    n.status ? badge(STATUS_LABEL[n.status] || n.status) : '',
+    n.due_date ? badge('📅 ' + n.due_date, n.due_date < window.NOTED_BOOT.today ? 'color:var(--red);' : '') : '',
+    n.followup_date ? badge('🔔 ' + n.followup_date, 'color:var(--yellow);') : '',
+  ].filter(Boolean).join(' ');
+  const btn = (label, call, title = '') => `<button class="gantt-btn-sm" onclick="${call}" ${title ? `title="${escHtml(title)}"` : ''}>${label}</button>`;
+  return `
+    <div id="cl-${n.id}" style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:8px;background:var(--surface2);">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:0.72rem;">${meta}<span style="margin-left:auto;color:var(--text-dim);">#${n.id}</span></div>
+      <div style="font-size:0.9rem;margin:6px 0 2px;line-height:1.4;">${escHtml(n.content)}</div>
+      ${n.last_update ? `<div style="font-size:0.74rem;color:var(--text-muted);">💬 ${escHtml(n.last_update)}</div>` : ''}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+        ${btn('✓ Ancora attivo', `cleanupAction(${n.id}, 'active')`, 'Lo segni come rivisto oggi: esce da questo elenco per un\'altra settimana')}
+        <span style="font-size:0.7rem;color:var(--text-dim);margin-left:4px;">Rimanda</span>
+        ${btn('+3 gg', `cleanupAction(${n.id}, 'snooze', 3)`, 'Torna in Oggi tra 3 giorni')}
+        ${btn('+1 sett', `cleanupAction(${n.id}, 'snooze', 7)`)}
+        ${btn('+2 sett', `cleanupAction(${n.id}, 'snooze', 14)`)}
+        <span style="margin-left:auto;display:flex;gap:6px;">
+          ${btn('💬 Aggiorna', `openUpdates(${n.id})`, 'Scrivi un aggiornamento nel diario del task')}
+          ${btn('✔ Chiudi', `cleanupAction(${n.id}, 'done')`, 'Segnalo come completato')}
+          ${btn('🗑', `cleanupAction(${n.id}, 'delete')`, 'Elimina il task (chiede conferma)')}
+        </span>
+      </div>
+    </div>`;
+}
+
+function renderCleanup(rows) {
+  const box = document.getElementById('cleanup-list');
+  document.getElementById('cleanup-count').textContent = rows.length;
+  box.innerHTML = rows.length ? rows.map(_cleanupRowHtml).join('')
+    : '<div class="empty" style="padding:30px 0;">Tutto in ordine: nessun task fermo. 🎉</div>';
+}
+
+function _cleanupRowDone(noteId) {
+  document.getElementById(`cl-${noteId}`)?.remove();
+  const left = document.querySelectorAll('#cleanup-list [id^="cl-"]').length;
+  document.getElementById('cleanup-count').textContent = left;
+  if (!left) renderCleanup([]);
+}
+
+async function cleanupAction(noteId, action, days) {
+  try {
+    if (action === 'delete') {
+      const row = document.querySelector(`#cl-${noteId} div[style*="font-size:0.9rem"]`);
+      if (!await showConfirm('Eliminare il task?', `<strong>${escHtml(row ? row.textContent : 'Task #' + noteId)}</strong><br>Verranno eliminati anche i suoi aggiornamenti. Non si può annullare.`)) return;
+      const res = await apiFetch(`/api/notes/${noteId}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error('Eliminazione non riuscita');
+      toast('Task eliminato');
+    } else if (action === 'active') {
+      const res = await apiFetch(`/api/notes/${noteId}/touch`, { method: 'POST' });
+      if (!res.ok) throw new Error('Errore');
+      toast('Ok: lo riguardi tra una settimana');
+    } else if (action === 'snooze') {
+      const d = new Date(); d.setDate(d.getDate() + days);
+      const iso = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      await patchNote(noteId, { followup_date: iso });
+      toast(`Te lo ripropongo il ${iso}`);
+    } else if (action === 'done') {
+      const updated = await patchNote(noteId, { status: 'done' });
+      toast(updated.next_occurrence ? `🔁 Fatto. Prossima: ${updated.next_occurrence.due_date}` : 'Task completato', 'success');
+    }
+    _cleanupRowDone(noteId);
+  } catch (e) { toast(e.message || 'Errore', 'error'); }
+}
+
+// ── Aggiornamenti datati sul task (diario) ─────────────────────────────────────
+function _fmtDateTime(iso) {
+  const d = new Date(iso);   // il server salva in UTC: il browser converte nell'ora locale
+  return d.toLocaleString('it-IT', {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'});
+}
+
+async function openUpdates(noteId) {
+  document.getElementById('updates-modal')?.remove();
+  const label = (document.querySelector(`[data-id="${noteId}"] .note-content, [data-id="${noteId}"] .board-card-content`)?.textContent || `Task #${noteId}`).trim();
+  const overlay = document.createElement('div');
+  overlay.id = 'updates-modal';
+  overlay.dataset.noteId = noteId;
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;z-index:2000;';
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+  overlay.innerHTML = `
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:20px;max-width:620px;width:94%;max-height:90vh;display:flex;flex-direction:column;">
+      <div style="display:flex;align-items:flex-start;gap:10px;margin-bottom:10px;">
+        <div><div style="font-size:0.7rem;color:var(--text-dim);text-transform:uppercase;letter-spacing:0.05em;">Aggiornamenti</div>
+        <div style="font-weight:700;line-height:1.35;">${escHtml(label)}</div></div>
+        <button onclick="document.getElementById('updates-modal').remove()" style="margin-left:auto;background:none;border:none;color:var(--text-muted);font-size:1.1rem;cursor:pointer;">✕</button>
+      </div>
+      <textarea id="upd-input" rows="2" placeholder="Cosa è successo? (Invio per salvare, Maiusc+Invio per andare a capo)"
+        style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:inherit;font-size:0.85rem;padding:8px 10px;resize:vertical;"
+        onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();addUpdate(${noteId});}"></textarea>
+      <div style="font-size:0.68rem;color:var(--text-dim);margin:4px 0 10px;line-height:1.45;">
+        Per cambiare anche il task: <code>/wip</code> <code>/attesa</code> <code>/bloccato</code> <code>/fatto</code> e <code>sollecito 18/11</code>
+        — es. <em>/wip sollecito 18/11 chiedere conferma a Stefania</em>. Il resto è solo testo.</div>
+      <div id="upd-list" style="overflow-y:auto;min-height:60px;"></div>
+    </div>`;
+  document.body.appendChild(overlay);
+  document.getElementById('upd-input').focus();
+  await loadUpdates(noteId);
+}
+
+async function loadUpdates(noteId) {
+  const box = document.getElementById('upd-list');
+  if (!box) return;
+  try {
+    const res = await apiFetch(`/api/notes/${noteId}/updates`);
+    const ups = await res.json();
+    box.innerHTML = ups.length ? ups.map(u => `
+      <div id="upd-${u.id}" style="border-left:2px solid var(--accent);padding:2px 0 2px 10px;margin:0 0 10px;">
+        <div style="font-size:0.68rem;color:var(--text-dim);display:flex;gap:8px;align-items:center;">
+          <span>${escHtml(_fmtDateTime(u.created_at))}</span>
+          <span style="margin-left:auto;display:flex;gap:6px;">
+            <button class="hide-btn" style="opacity:1" onclick="editUpdate(${u.id},${noteId})" title="Modifica">✎</button>
+            <button class="delete-btn" style="opacity:0.6" onclick="deleteUpdate(${u.id},${noteId})" title="Elimina">✕</button></span>
+        </div>
+        <div class="upd-text" style="font-size:0.85rem;line-height:1.5;white-space:pre-wrap;">${escHtml(u.content)}</div>
+      </div>`).join('') : '<div class="empty">Nessun aggiornamento. Scrivi qui sopra il primo.</div>';
+  } catch { box.innerHTML = '<div class="empty">Errore nel caricamento.</div>'; }
+}
+
+async function addUpdate(noteId) {
+  const input = document.getElementById('upd-input');
+  const text = input.value.trim();
+  if (!text) return;
+  input.disabled = true;
+  try {
+    const res = await apiFetch(`/api/notes/${noteId}/updates`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({content: text}),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Errore');
+    input.value = '';
+    if (data.changes.length) toast(`Task aggiornato — ${data.changes.join(' · ')}`, 'success');
+    if (data.next_occurrence) toast(`🔁 Fatto. Prossima: ${data.next_occurrence.due_date}`, 'success');
+    await loadUpdates(noteId);
+    reloadActiveView();                       // la scheda mostra subito l'ultimo aggiornamento
+    if (document.getElementById('cleanup-modal')) loadCleanup();   // un task aggiornato non è più fermo
+  } catch (e) { toast(e.message || 'Errore salvataggio aggiornamento', 'error'); }
+  finally { input.disabled = false; input.focus(); }
+}
+
+function editUpdate(updateId, noteId) {
+  const row = document.getElementById(`upd-${updateId}`);
+  const textEl = row.querySelector('.upd-text');
+  const area = document.createElement('textarea');
+  area.value = textEl.textContent;
+  area.rows = 2;
+  area.style.cssText = 'width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--accent);border-radius:6px;color:var(--text);font-family:inherit;font-size:0.85rem;padding:6px 8px;';
+  textEl.replaceWith(area);
+  area.focus();
+  let cancelled = false;
+  area.onblur = async () => {
+    if (cancelled) return;
+    const val = area.value.trim();
+    if (val && val !== textEl.textContent) {
+      const res = await apiFetch(`/api/updates/${updateId}`, {
+        method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({content: val}),
+      });
+      if (!res.ok) toast('Errore modifica', 'error');
+      reloadActiveView();
+    }
+    loadUpdates(noteId);
+  };
+  area.onkeydown = e => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); area.blur(); }
+    if (e.key === 'Escape') { cancelled = true; loadUpdates(noteId); }
+  };
+}
+
+async function deleteUpdate(updateId, noteId) {
+  if (!await showConfirm('Eliminare l\'aggiornamento?', 'Il testo del task non viene toccato.')) return;
+  const res = await apiFetch(`/api/updates/${updateId}`, {method: 'DELETE'});
+  if (!res.ok) { toast('Errore eliminazione', 'error'); return; }
+  await loadUpdates(noteId);
+  reloadActiveView();
+}
+
+const RECURRENCE_PRESETS = [
+  ['', 'Nessuna (task singolo)'], ['daily', 'Ogni giorno'], ['weekdays', 'Ogni giorno feriale (lun–ven)'],
+  ['weekly', 'Ogni settimana'], ['every:2:weeks', 'Ogni 2 settimane'], ['monthly', 'Ogni mese'],
+  ['monthend', 'Ogni fine mese'], ['every:3:months', 'Ogni 3 mesi'], ['yearly', 'Ogni anno'],
+  ['weekly:0', 'Ogni lunedì'], ['weekly:1', 'Ogni martedì'], ['weekly:2', 'Ogni mercoledì'],
+  ['weekly:3', 'Ogni giovedì'], ['weekly:4', 'Ogni venerdì'],
+];
+
+function editRecurrence(noteId, current) {
+  document.getElementById('recurrence-modal')?.remove();
+  const overlay = document.createElement('div');
+  overlay.id = 'recurrence-modal';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;z-index:2000;';
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+  const known = RECURRENCE_PRESETS.some(([v]) => v === (current || ''));
+  const options = RECURRENCE_PRESETS.map(([v, l]) => `
+    <label style="display:flex;gap:8px;align-items:center;padding:4px 2px;cursor:pointer;font-size:0.85rem;">
+      <input type="radio" name="rec-rule" value="${v}" ${v === (current || '') ? 'checked' : ''}> ${l}</label>`).join('');
+  overlay.innerHTML = `
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:20px;max-width:380px;width:90%;max-height:85vh;overflow-y:auto;">
+      <div style="font-weight:700;margin-bottom:4px;">🔁 Ricorrenza</div>
+      <div style="font-size:0.72rem;color:var(--text-muted);margin-bottom:10px;line-height:1.45;">
+        Quando completi il task ne nasce uno nuovo, con la scadenza successiva del calendario.
+        Per fermare la serie scegli "Nessuna" o elimina il task.${known ? '' : `<br>Regola attuale personalizzata: <code>${escHtml(current)}</code>.`}</div>
+      ${options}
+      <div style="display:flex;gap:8px;margin-top:14px;">
+        <button class="gantt-btn" style="width:auto;padding:6px 16px;" onclick="saveRecurrence(${noteId})">Salva</button>
+        <button class="gantt-btn-sm" onclick="document.getElementById('recurrence-modal').remove()">Annulla</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+}
+
+async function saveRecurrence(noteId) {
+  const val = document.querySelector('#recurrence-modal input[name="rec-rule"]:checked')?.value ?? '';
+  document.getElementById('recurrence-modal').remove();
+  try {
+    await patchNote(noteId, { recurrence: val });
+    toast(val ? 'Ricorrenza impostata' : 'Ricorrenza rimossa');
+  } catch { toast('Errore aggiornamento ricorrenza', 'error'); }
+  await reloadActiveView();
+}
+
+function editFollowup(el, noteId, current) {
+  const input = document.createElement('input');
+  input.type = 'date';
+  input.value = current || '';
+  input.style.cssText = 'background:var(--surface2);border:1px solid var(--accent);border-radius:6px;color:var(--text);font-size:0.72rem;padding:1px 6px;outline:none;width:130px;';
+  el.replaceWith(input);
+  input.focus();
+  const reload = () => reloadActiveView();
+  input.onblur = async () => {
+    try {
+      await patchNote(noteId, { followup_date: input.value || '' });
+      toast(input.value ? `Sollecito: ${input.value}` : 'Sollecito rimosso');
+    } catch { toast('Errore aggiornamento sollecito', 'error'); }
+    await reload();
+  };
+  input.onkeydown = e => {
+    if (e.key === 'Enter') input.blur();
+    if (e.key === 'Escape') { input.onblur = null; reload(); }
+  };
+}
+
+// Dopo il sollecito: rimanda di N giorni (il task resta in attesa)…
+async function snoozeFollowup(noteId, days) {
+  const d = new Date(); d.setDate(d.getDate() + days);
+  const iso = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+  try { await patchNote(noteId, { followup_date: iso }); toast(`Te lo ripropongo il ${iso}`); }
+  catch { toast('Errore', 'error'); }
+  await reloadActiveView();
+}
+
+// …oppure ha risposto: il sollecito sparisce e il task torna "da fare".
+async function followupAnswered(noteId) {
+  try { await patchNote(noteId, { followup_date: '', status: 'todo' }); toast('Risposta ricevuta: task di nuovo da fare'); }
+  catch { toast('Errore', 'error'); }
+  await reloadActiveView();
 }
 
 async function patchNote(noteId, data) {
@@ -1538,7 +2594,9 @@ async function patchNote(noteId, data) {
       body: JSON.stringify(data),
     });
     if (!res.ok) throw new Error();
-    return res.json();
+    const updated = await res.json();
+    if (updated.warnings && updated.warnings.length) toast('⚠️ ' + updated.warnings.join(' · '), 'error');   // assegnatario assente
+    return updated;
   } finally {
     if (card) card.classList.remove('saving');
   }
@@ -1551,7 +2609,7 @@ async function loadRecap(id) {
     if (!res.ok) throw new Error();
     const r = await res.json();
     document.getElementById('recap-content').innerHTML =
-      `<div class="recap-box" id="recap-box">${renderMarkdown(r.summary)}</div>`;
+      `<div class="recap-box" id="recap-box">${renderRecap(r.summary)}</div>`;
     // highlight active item
     document.querySelectorAll('.recap-day').forEach(el => el.classList.remove('recap-day-active'));
     const row = document.getElementById(`recap-row-${id}`);
@@ -1590,6 +2648,11 @@ function escHtml(s) {
 // Markdown → sanitized HTML. Recap/note content can embed anything the user
 // (or the AI, echoing note text back) typed, so never innerHTML the raw
 // output of marked.parse() — always go through this.
+// Recap: i riferimenti [N12] diventano piccole etichette #12 (come nelle risposte di "Chiedi")
+function renderRecap(raw) {
+  return renderMarkdown(raw).replace(/\[N(\d+)\]/g, '<sup class="ask-ref">#$1</sup>');
+}
+
 function renderMarkdown(raw) {
   const html = marked.parse(raw || '');
   return typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(html) : escHtml(raw || '');
@@ -1632,7 +2695,7 @@ async function _streamToRecapBox(url, doneLabel) {
       const { done, value } = await reader.read();
       if (done) break;
       full += decoder.decode(value, { stream: true });
-      recapBox.innerHTML = renderMarkdown(full);
+      recapBox.innerHTML = renderRecap(full);
       recapBox.scrollIntoView({ block: 'nearest' });
     }
     toast(doneLabel, 'success');
@@ -1680,6 +2743,13 @@ function showImportLoading() {
   };
 }
 
+// Anteprima di un recap in elenco: testo pulito dal markdown (**, #, [N12], intestazioni) e dall'avviso "senza AI"
+function _recapPreview(summary) {
+  const text = summary.replace(/^_Riepilogo senza elaborazione AI[^\n]*_\s*/, '')
+    .replace(/\[N\d+\]/g, '').replace(/[*#_`]/g, '').replace(/\s+/g, ' ').trim();
+  return text.slice(0, 90);
+}
+
 async function refreshRecentRecaps() {
   try {
     const res = await apiFetch('/api/recaps/recent');
@@ -1690,7 +2760,7 @@ async function refreshRecentRecaps() {
       const d = new Date(r.recap_date + 'T12:00:00');
       const label = d.toLocaleDateString('it-IT', { day: '2-digit', month: 'short', year: 'numeric' });
       const time = r.created_at ? r.created_at.slice(11, 16) : '';
-      const preview = r.summary.slice(0, 90);
+      const preview = _recapPreview(r.summary);
       return `
       <div class="recap-day" id="recap-row-${r.id}">
         <div class="recap-day-body" onclick="loadRecap(${r.id})">
@@ -1851,15 +2921,20 @@ function clearBoardFilters() {
   loadBoard();
 }
 
+let _boardDoneOpen = localStorage.getItem('noted-board-done-open') === '1';
+function toggleBoardDone() {
+  _boardDoneOpen = !_boardDoneOpen;
+  localStorage.setItem('noted-board-done-open', _boardDoneOpen ? '1' : '0');
+  loadBoard();
+}
+
 function renderBoard(data) {
   const container = document.getElementById('board-container');
   const today = new Date().toISOString().slice(0,10);
   const hidden = _loadHidden();
   const COLS = [
     { key: 'inbox',    label: '📥 Inbox',     color: 'var(--text-muted)' },
-    { key: 'backlog',  label: '🗂 Backlog',   color: '#64748b' },
     { key: 'todo',     label: '⬜ Todo',      color: 'var(--blue)' },
-    { key: 'discuss',  label: '💬 Discuss',   color: '#22d3ee' },
     { key: 'wip',      label: '🔄 In corso',  color: 'var(--yellow)' },
     { key: 'waiting',  label: '⏳ Waiting',   color: '#a78bfa' },
     { key: 'blocked',  label: '🚫 Bloccati',  color: 'var(--red)' },
@@ -1879,17 +2954,23 @@ function renderBoard(data) {
     const shownDimmed = _showHiddenTemp
       ? allNotes.filter(n => _loadHidden().has(n.id)).map(n => boardCard(n, today, true)).join('')
       : '';
+    // Done è chiusa di default: le card non si vedono (restano contate e si può trascinarci sopra).
+    const collapsed = col.key === 'done' && !_boardDoneOpen;
+    const collapseBtn = col.key === 'done'
+      ? `<button class="board-col-toggle" onclick="toggleBoardDone()" title="${collapsed ? 'Mostra' : 'Nascondi'} le note completate">${collapsed ? '▸' : '▾'}</button>`
+      : '';
     return `
-    <div class="board-col" data-status="${col.key}">
+    <div class="board-col${collapsed ? ' collapsed' : ''}" data-status="${col.key}">
       <div class="board-col-header">
         <span class="board-col-title" style="color:${col.color}">${col.label}</span>
         <span class="count-badge" id="col-count-${col.key}">${visible.length}</span>
+        ${collapseBtn}
       </div>
       <div class="board-col-body" data-status="${col.key}">
-        ${visible.map(n => boardCard(n, today)).join('')}
-        ${shownDimmed}
+        ${collapsed ? '' : visible.map(n => boardCard(n, today)).join('')}
+        ${collapsed ? '' : shownDimmed}
       </div>
-      ${hiddenChip}
+      ${collapsed ? '' : hiddenChip}
     </div>`;
   }).join('');
   initSortable();
@@ -1935,7 +3016,12 @@ function initSortable() {
 function boardCard(n, today, dimmed = false) {
   const assigneeHtml = _parseAssignees(n.assignee).map(a => `<span class="assignee-badge">@${escHtml(a)}</span>`).join('');
   const projHtml = n.project ? `<span class="project-badge">${escHtml(n.project)}</span>` : '';
-  const dueHtml = n.due_date ? `<span class="due-date ${n.due_date < today ? 'overdue' : (n.due_date === today ? 'soon' : '')}" style="font-size:0.65rem">📅 ${n.due_date}</span>` : '';
+  const dueHtml = (n.due_date || n.status !== 'done')
+    ? `<span class="due-date ${n.due_date ? (n.due_date < today ? 'overdue' : (n.due_date === today ? 'soon' : '')) : 'due-empty'}" style="font-size:0.65rem;cursor:pointer" onclick="event.stopPropagation();editDue(this,${n.id},'${n.due_date||''}')" title="Clicca per ${n.due_date ? 'cambiare' : 'impostare'} la scadenza">${n.due_date ? '📅 '+n.due_date : '+ scadenza'}</span>`
+    : '';
+  const followupHtml = (n.status === 'waiting' || n.status === 'blocked' || n.followup_date)
+    ? `<span class="due-date${n.followup_date ? (n.followup_date <= today ? ' overdue' : '') : ' due-empty'}" style="font-size:0.65rem;cursor:pointer" onclick="event.stopPropagation();editFollowup(this,${n.id},'${n.followup_date||''}')" title="Quando sollecitare: da quel giorno il task risale in Oggi">${n.followup_date ? '🔔 '+n.followup_date : '+ sollecito'}</span>`
+    : '';
   const hideHtml = dimmed
     ? `<button class="hide-btn" style="opacity:1;color:var(--accent);" onclick="event.stopPropagation();unhideNote(${n.id})" title="Mostra nota">👁</button>`
     : `<button class="hide-btn" onclick="event.stopPropagation();hideNote(${n.id})" title="Nascondi nota">🙈</button>
@@ -1946,7 +3032,8 @@ function boardCard(n, today, dimmed = false) {
     <div class="board-card-meta">
       ${projHtml}${assigneeHtml}
       <span class="status status-${n.status}" onclick="event.stopPropagation();cycleStatus(${n.id},'${n.status||''}')" title="Avanza stato" style="cursor:pointer">${STATUS_LABEL[n.status]||''}</span>
-      ${dueHtml}
+      ${n.update_count ? `<span class="due-date" style="font-size:0.65rem;cursor:pointer" onclick="event.stopPropagation();openUpdates(${n.id})" title="${escHtml(n.last_update || '')}">💬 ${n.update_count}</span>` : ''}
+      ${dueHtml}${followupHtml}${n.recurrence ? `<span class="due-date" style="font-size:0.65rem;color:var(--accent);" title="Task ricorrente">🔁 ${escHtml(n.recurrence_label)}</span>` : ''}
       <span class="board-card-actions">${hideHtml}</span>
     </div>
   </div>`;
@@ -2070,6 +3157,7 @@ function editAssignee(el, noteId, currentAssignee) {
   const names = _parseAssignees(currentAssignee);
   input.value = names.map(n => '@' + n).join(' ');
   input.placeholder = '@persona1 @persona2';
+  input.setAttribute('list', 'team-datalist');
   input.style.cssText = 'background:var(--surface2);border:1px solid var(--accent);border-radius:6px;color:var(--text);font-size:0.72rem;padding:2px 8px;outline:none;width:140px;';
   // Replace only the first badge, remove the rest
   allBadges[0].replaceWith(input);
@@ -2094,8 +3182,118 @@ function editAssignee(el, noteId, currentAssignee) {
   };
 }
 
+// ── Ricerca globale (campo "Cerca" nella barra in alto) ───────────────────────
+let _gsTimer = null, _gsSeq = 0, _gsResults = [], _gsActive = -1, _gsTerms = [];
+
+// Evidenziazione che ignora maiuscole e accenti: ogni vocale diventa una classe di caratteri accentati
+const _ACCENT_CLASSES = {a: 'aàáâäã', e: 'eèéêë', i: 'iìíîï', o: 'oòóôöõ', u: 'uùúûü', c: 'cç', n: 'nñ'};
+function _termRegex(terms) {
+  const parts = terms.map(t => [...t].map(ch => {
+    const cls = _ACCENT_CLASSES[ch];
+    return cls ? `[${cls}]` : ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }).join(''));
+  return parts.length ? new RegExp(`(${parts.join('|')})`, 'gi') : null;
+}
+function _highlight(text, terms) {
+  const re = _termRegex(terms);
+  if (!re) return escHtml(text);
+  return text.split(re).map((seg, i) => i % 2 ? `<mark>${escHtml(seg)}</mark>` : escHtml(seg)).join('');
+}
+
+function globalSearchFocus() {
+  const q = document.getElementById('global-search').value.trim();
+  if (q.length >= 2 && _gsResults.length) document.getElementById('global-search-results').style.display = 'block';
+}
+
+function globalSearchInput() {
+  clearTimeout(_gsTimer);
+  const q = document.getElementById('global-search').value.trim();
+  const box = document.getElementById('global-search-results');
+  if (q.length < 2) { box.style.display = 'none'; _gsResults = []; return; }
+  _gsTimer = setTimeout(() => runGlobalSearch(q), 180);
+}
+
+async function runGlobalSearch(q) {
+  const seq = ++_gsSeq;
+  const box = document.getElementById('global-search-results');
+  try {
+    const res = await apiFetch('/api/search/all?q=' + encodeURIComponent(q));
+    if (seq !== _gsSeq) return;                          // risposta superata da una digitazione più recente
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Errore');
+    _gsResults = data.results; _gsTerms = data.terms; _gsActive = data.results.length ? 0 : -1;
+    renderGlobalSearch(data);
+    box.style.display = 'block';
+  } catch (e) {
+    box.innerHTML = `<div class="sr-empty">Ricerca non riuscita: ${escHtml(e.message || '')}</div>`;
+    box.style.display = 'block';
+  }
+}
+
+function _srIcon(r) {
+  if (r.kind === 'meeting') return '📝 Meeting';
+  if (r.kind === 'task') return ({done: '✅', wip: '🔄', waiting: '⏳', blocked: '🚫'}[r.status] || '⬜') + ' ' + (STATUS_LABEL[r.status] || r.status).replace(/^\S+ /, '');
+  return '📄 Nota';
+}
+
+function renderGlobalSearch(data) {
+  const box = document.getElementById('global-search-results');
+  if (!data.results.length) {
+    box.innerHTML = `<div class="sr-empty">Nessun risultato per “${escHtml(data.query)}”.<br><span style="font-size:0.72rem;color:var(--text-dim);">Cerco in testo, cliente, progetto, assegnatario, tag, aggiornamenti e meeting — maiuscole e accenti non contano.</span></div>`;
+    return;
+  }
+  const date = iso => iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.slice(0, 4);
+  box.innerHTML = data.results.map((r, i) => {
+    const where = [r.cliente, r.project].filter(Boolean).join(' › ');
+    const extra = r.matched.filter(m => m !== 'testo').map(m => `<span class="count-badge" style="font-size:0.62rem;">trovato in: ${escHtml(m)}</span>`).join(' ');
+    return `<div class="sr-item${i === _gsActive ? ' active' : ''}" data-i="${i}" onclick="openSearchResult(${i})" onmousemove="_gsHover(${i})">
+      <div class="sr-meta"><span>${escHtml(_srIcon(r))}</span>${where ? `<strong>${escHtml(where)}</strong>` : ''}<span>· ${date(r.created_at)}</span>${r.due_date ? `<span>· 📅 ${date(r.due_date)}</span>` : ''}${extra}</div>
+      <div class="sr-text">${_highlight(r.snippet, _gsTerms)}</div>
+      ${r.update_snippet ? `<div class="sr-upd">💬 ${_highlight(r.update_snippet, _gsTerms)}</div>` : ''}
+    </div>`;
+  }).join('') + `<div class="sr-foot">${data.total} risultat${data.total === 1 ? 'o' : 'i'}${data.total > data.results.length ? ` (mostro i primi ${data.results.length}: affina la ricerca)` : ''} · ↑↓ per scorrere · Invio per aprire · Esc per chiudere</div>`;
+}
+
+function _gsHover(i) { _gsActive = i; document.querySelectorAll('#global-search-results .sr-item').forEach(el => el.classList.toggle('active', +el.dataset.i === i)); }
+
+function closeGlobalSearch() { document.getElementById('global-search-results').style.display = 'none'; }
+
+function openSearchResult(i) {
+  const r = _gsResults[i];
+  if (!r) return;
+  closeGlobalSearch();
+  document.getElementById('global-search').blur();
+  if (r.kind === 'meeting') openMeeting(r.id);          // i verbali non stanno nelle note: si aprono direttamente
+  else goToNote(null, r.created_at, r.id);               // il giorno della nota, con la nota evidenziata
+}
+
+function globalSearchKey(e) {
+  const box = document.getElementById('global-search-results');
+  if (e.key === 'Escape') { closeGlobalSearch(); e.target.blur(); e.stopPropagation(); return; }
+  if (box.style.display === 'none' || !_gsResults.length) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    _gsActive = (_gsActive + (e.key === 'ArrowDown' ? 1 : -1) + _gsResults.length) % _gsResults.length;
+    _gsHover(_gsActive);
+    box.querySelector('.sr-item.active')?.scrollIntoView({block: 'nearest'});
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    openSearchResult(Math.max(_gsActive, 0));
+  }
+}
+
+document.addEventListener('click', e => {
+  if (!document.getElementById('header-search').contains(e.target)) closeGlobalSearch();
+});
+
 // ── Keyboard shortcuts ────────────────────────────────────────────────────────
 document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {          // ⌘K / Ctrl+K: cerca, da qualsiasi punto
+    e.preventDefault();
+    const box = document.getElementById('global-search');
+    box.focus(); box.select();
+    return;
+  }
   const tag = document.activeElement.tagName;
   const isEditing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement.contentEditable === 'true';
 
@@ -2114,6 +3312,11 @@ document.addEventListener('keydown', e => {
 
   if (isEditing) return;
 
+  if (e.key === '/') {
+    e.preventDefault();
+    document.getElementById('global-search').focus();
+    return;
+  }
   if (e.key === 'n' || e.key === 'N') {
     e.preventDefault();
     switchTab('notes');
@@ -2162,7 +3365,34 @@ function closeShortcuts(e) {
   }
 }
 
+// ── Dimensione del testo ──────────────────────────────────────────────────────
+const FONT_SIZES = ['xs', 's', 'm', 'l', 'xl'];
+const FONT_DEFAULT = 'm';
+
+function currentFontSize() {
+  const saved = localStorage.getItem('noted-font');
+  return FONT_SIZES.includes(saved) ? saved : FONT_DEFAULT;
+}
+
+function setFontSize(size) {
+  if (!FONT_SIZES.includes(size)) return;
+  localStorage.setItem('noted-font', size);
+  document.documentElement.dataset.font = size;
+  renderFontButtons();
+}
+
+function renderFontButtons() {
+  const cur = currentFontSize();
+  document.querySelectorAll('.font-size-btn').forEach(b => {
+    const on = b.dataset.size === cur;
+    b.style.background = on ? 'var(--accent)' : 'var(--surface2)';
+    b.style.color = on ? '#0d0f1a' : 'var(--text-muted)';
+    b.style.borderColor = on ? 'var(--accent)' : 'var(--border)';
+  });
+}
+
 function openSettings() {
+  renderFontButtons();
   document.getElementById('settings-modal').classList.add('open');
   loadOllamaSettings();
   loadDocRoot();
@@ -2198,10 +3428,15 @@ function highlightPendingNote() {
 
 // ── Gantt ─────────────────────────────────────────────────────────────────────
 const GANTT_COLORS = ['#818cf8','#60a5fa','#34d399','#fbbf24','#f87171','#a78bfa','#fb923c','#2dd4bf','#f472b6','#a3e635'];
-let ganttSelectedColor = GANTT_COLORS[0];
 let ganttData = null;
 let ganttZoom = 'auto';
-let ganttRange = 'default';   // perimetro visibile: default | week | 2weeks | 3weeks | month | fiscal_year | all
+const _GANTT_RANGES = ['auto', 'week', '2weeks', '3weeks', 'month', 'fiscal_year', 'all'];
+// perimetro visibile: 3weeks (default, ricordato) | auto (fino all'ultima scadenza aperta) | week | 2weeks | month | fiscal_year | all
+let ganttRange = (() => {
+  const saved = localStorage.getItem('noted-gantt-range');
+  return _GANTT_RANGES.includes(saved) ? saved : '3weeks';
+})();
+(() => { const sel = document.getElementById('gantt-range-select'); if (sel) sel.value = ganttRange; })();
 let _fiscalYearStartMonth = 9;   // 1-12, caricato da /api/settings (v. loadDocRoot)
 
 // Inizio/fine dell'anno fiscale che contiene `d`, dato il mese di inizio
@@ -2216,14 +3451,6 @@ function _fiscalYearBounds(d, startMonth) {
 }
 let _expandedProjectId = null;   // un solo progetto espanso alla volta nella sidebar
 let _expandedStreamId = null;    // un solo stream espanso alla volta (dentro il progetto espanso)
-let _absencesExpanded = false;
-let ganttAbsenceSelectedColor = null;   // null = colore automatico dal nome (personColor)
-
-function personColor(name) {
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
-  return GANTT_COLORS[hash % GANTT_COLORS.length];
-}
 
 function _hexToHsl(hex) {
   const c = (hex || '').replace('#', '');
@@ -2300,6 +3527,7 @@ function setGanttZoom(z) {
 
 function setGanttRange(r) {
   ganttRange = r;
+  localStorage.setItem('noted-gantt-range', r);
   if (ganttData) renderGanttChart(ganttData);
 }
 
@@ -2322,22 +3550,6 @@ async function printGantt() {
     if (ganttData) renderGanttChart(ganttData);
   }
 }
-
-(function initColorPicker() {
-  const picker = document.getElementById('gantt-color-picker');
-  if (!picker) return;
-  GANTT_COLORS.forEach((c, i) => {
-    const d = document.createElement('div');
-    d.className = 'gantt-color-swatch' + (i === 0 ? ' selected' : '');
-    d.style.background = c;
-    d.onclick = () => {
-      ganttSelectedColor = c;
-      picker.querySelectorAll('.gantt-color-swatch').forEach(s => s.classList.remove('selected'));
-      d.classList.add('selected');
-    };
-    picker.appendChild(d);
-  });
-})();
 
 async function loadGantt() {
   try {
@@ -2416,11 +3628,6 @@ function _refreshProjectDatalist() {
   _populateProjectDatalist(document.getElementById('note-cliente')?.value);
 }
 
-function toggleAbsencesSection() {
-  _absencesExpanded = !_absencesExpanded;
-  renderAbsencesSection(ganttData);
-}
-
 // Riga di pallini colore selezionabili: 🎲 = automatico (dal nome, solo se includeAuto), poi la palette.
 // `makeOnclick(argLiteral)` deve restituire la stringa completa per l'attributo onclick.
 function _colorSwatchesHtml(selected, makeOnclick, includeAuto = true) {
@@ -2458,102 +3665,6 @@ async function setProjectColor(id, color) {
   } catch { toast('Errore', 'error'); }
 }
 
-function setGanttAbsenceFormColor(color, el) {
-  ganttAbsenceSelectedColor = color;
-  const picker = document.getElementById('gantt-absence-color-picker');
-  if (picker) picker.querySelectorAll('[data-swatch]').forEach(s => s.style.borderColor = 'transparent');
-  if (el) el.style.borderColor = 'var(--text)';
-}
-
-let _absenceColorPickerOpenId = null;
-
-function toggleAbsenceColorPicker(id) {
-  _absenceColorPickerOpenId = _absenceColorPickerOpenId === id ? null : id;
-  renderAbsencesSection(ganttData);
-}
-
-async function setAbsenceColor(id, color) {
-  try {
-    const res = await apiFetch(`/api/gantt/absences/${id}`, {
-      method: 'PATCH',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({color}),
-    });
-    if (!res.ok) throw new Error();
-    _absenceColorPickerOpenId = null;
-    await loadGantt();
-  } catch { toast('Errore', 'error'); }
-}
-
-function renderAbsencesSection(data) {
-  const el = document.getElementById('gantt-absences-section');
-  if (!el) return;
-  const absences = (data && data.absences) || [];
-  if (!_absencesExpanded) {
-    el.innerHTML = `<button class="gantt-add-ms-btn" onclick="toggleAbsencesSection()" style="padding-left:0;">
-      🌴 ${absences.length ? `${absences.length} assenz${absences.length===1?'a':'e'}` : 'nessuna assenza'} <span style="opacity:0.6;">▶</span>
-    </button>`;
-    return;
-  }
-  el.innerHTML = `
-    <button class="gantt-add-ms-btn" onclick="toggleAbsencesSection()" style="padding-left:0;">🌴 Assenze ▼</button>
-    <div style="display:flex;flex-direction:column;gap:4px;margin:4px 0 8px;">
-      ${absences.map(a => `
-        <div class="gantt-archived-item" style="flex-wrap:wrap;">
-          <span onclick="toggleAbsenceColorPicker(${a.id})" title="Cambia colore" style="width:12px;height:12px;border-radius:50%;background:${a.color || personColor(a.person)};flex-shrink:0;cursor:pointer;"></span>
-          <span style="flex:1;font-size:0.76rem;color:var(--text);">${escHtml(a.person)} <span style="color:var(--text-dim);font-size:0.68rem;">${a.start_date} → ${a.end_date}</span></span>
-          <button onclick="deleteAbsence(${a.id})" title="Elimina assenza" style="background:none;border:1px solid var(--border);border-radius:5px;color:var(--text-muted);font-size:0.68rem;padding:2px 8px;cursor:pointer;">✕</button>
-          ${_absenceColorPickerOpenId === a.id ? `<div style="width:100%;padding:4px 0 2px 18px;">${_colorSwatchesHtml(a.color, (arg) => `setAbsenceColor(${a.id},${arg})`)}</div>` : ''}
-        </div>
-      `).join('') || `<div style="color:var(--text-dim);font-size:0.72rem;">Nessuna assenza registrata.</div>`}
-    </div>
-    <button class="gantt-add-ms-btn" onclick="toggleAddAbsenceForm(this)">+ assenza</button>
-    <form class="gantt-add-ms-form" id="gantt-absence-form" onsubmit="addAbsence(event)">
-      <input class="gantt-input" name="person" placeholder="Nome persona" maxlength="80" required style="font-size:0.75rem;padding:3px 7px;">
-      <div style="display:flex;flex-direction:column;gap:4px;">
-        <input class="gantt-input" type="date" name="start" required style="font-size:0.75rem;padding:3px 7px;">
-        <input class="gantt-input" type="date" name="end" required style="font-size:0.75rem;padding:3px 7px;">
-      </div>
-      <div id="gantt-absence-color-picker">${_colorSwatchesHtml(ganttAbsenceSelectedColor, (arg) => `setGanttAbsenceFormColor(${arg}, this)`)}</div>
-      <div style="display:flex;gap:4px;">
-        <button type="submit" class="gantt-btn-sm">Aggiungi</button>
-        <button type="button" class="gantt-btn-sm" onclick="toggleAddAbsenceForm(this.closest('form').previousElementSibling)">Annulla</button>
-      </div>
-    </form>`;
-}
-
-function toggleAddAbsenceForm(btn) {
-  document.getElementById('gantt-absence-form').classList.toggle('open');
-}
-
-async function addAbsence(e) {
-  e.preventDefault();
-  const form = e.target;
-  const person = form.person.value.trim();
-  const start = form.start.value;
-  const end = form.end.value;
-  if (!person || !start || !end) return;
-  try {
-    const res = await apiFetch('/api/gantt/absences', {
-      method: 'POST',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({person, start_date: start, end_date: end, color: ganttAbsenceSelectedColor}),
-    });
-    if (!res.ok) throw new Error();
-    ganttAbsenceSelectedColor = null;
-    toast('Assenza aggiunta', 'success');
-    await loadGantt();
-  } catch { toast('Errore', 'error'); }
-}
-
-async function deleteAbsence(id) {
-  try {
-    const res = await apiFetch(`/api/gantt/absences/${id}`, {method:'DELETE'});
-    if (!res.ok) throw new Error();
-    toast('Assenza eliminata');
-    await loadGantt();
-  } catch { toast('Errore eliminazione', 'error'); }
-}
 
 function _renderPhaseItem(ph, color) {
   const dates = (ph.start_date && ph.end_date) ? `<span class="gantt-ms-dates">${ph.start_date} → ${ph.end_date}</span>`
@@ -2699,7 +3810,6 @@ function _renderProjectItem(p, clients) {
 }
 
 function renderGanttPanel(data) {
-  renderAbsencesSection(data);
   if (_projectColorPickerOpenId && !data.projects.some(p => p.id === _projectColorPickerOpenId)) {
     _projectColorPickerOpenId = null;
   }
@@ -2993,13 +4103,24 @@ function renderGanttChart(data) {
   } else if (ganttRange === 'fiscal_year') {
     [startD, endD] = _fiscalYearBounds(_now, _fiscalYearStartMonth);
   } else {
-    const RANGE_FORWARD_DAYS = { default: 18, week: 7, '2weeks': 14, '3weeks': 21, month: 30 };
+    const RANGE_FORWARD_DAYS = { auto: 18, week: 7, '2weeks': 14, '3weeks': 21, month: 30 };
     const fwd = RANGE_FORWARD_DAYS[ganttRange] ?? 18;
     startD = new Date(_now.getFullYear(), _now.getMonth(), _now.getDate() - 3);
     endD = new Date(_now.getFullYear(), _now.getMonth(), _now.getDate() + fwd);
-    // Vista di default: non deve nascondere lavoro aperto — si estende fino
+    // Nessuna data di inizio fissa: la finestra parte dal task APERTO più vecchio (scaduto incluso),
+    // così il ritardo non sparisce mai dal Gantt; "prossime N" limita solo la fine.
+    let oldestOpen = null;
+    for (const p of data.projects) if (!p.is_background) for (const n of (p.notes || [])) {
+      if (n.status === 'done') continue;
+      const s0 = n.start_date || n.due_date;
+      if (s0 && (!oldestOpen || s0 < oldestOpen)) oldestOpen = s0;
+    }
+    if (oldestOpen && oldestOpen < _lds(startD)) {
+      startD = new Date(oldestOpen + 'T00:00:00'); startD.setDate(startD.getDate() - 1);
+    }
+    // Vista "automatica": non nasconde lavoro aperto — si estende fino
     // all'ultima data delle attività non completate (max 6 mesi avanti).
-    if (ganttRange === 'default') {
+    if (ganttRange === 'auto') {
       let lastOpen = null;
       for (const p of data.projects) if (!p.is_background) for (const n of (p.notes || [])) {
         if (n.status === 'done') continue;
@@ -3113,58 +4234,62 @@ function renderGanttChart(data) {
   const todayLeft = pct(todayStr);
   const todayLine = `<div class="gantt-today-line" style="left:${todayLeft}%" title="Oggi"></div>`;
 
-  // Build background bands (ferie, etc.) — rendered as absolute overlays.
-  // Solo le fasi che ricadono nel perimetro visibile, altrimenti farebbero solo
-  // rumore (bande completamente fuori vista schiacciate ai bordi).
-  const bgProjects = data.projects.filter(p => p.is_background && _datedStreams(p).some(m => _inRange(m.start_date, m.end_date)));
-  let bgBandsHtml = bgProjects.flatMap(p => _datedStreams(p).filter(m => _inRange(m.start_date, m.end_date)).map(m => {
-    const left = pct(m.start_date);
-    const endExcl = new Date(m.end_date + 'T00:00:00'); endExcl.setDate(endExcl.getDate()+1);
-    const width = Math.max(parseFloat(pct(_lds(endExcl))) - parseFloat(left), oneDayPct).toFixed(2);
-    const col = p.color;
-    return `<div class="gantt-bg-band" style="left:${left}%;width:${width}%;background:${col};border-color:${col};"></div>
-            <div class="gantt-bg-label" style="left:${left}%;max-width:${width}%;background:${col};color:${_contrastText(col)};">${escHtml(p.name)}: ${escHtml(m.name)}</div>`;
-  })).join('');
-
-  // Righe assenze — in cima al grafico come proprie righe (bar per persona), per
-  // evidenziare in cascata i periodi di assenza rispetto a tutti i progetti sotto.
-  // Solo quelle visibili nel perimetro corrente.
+  // Assenze delle persone del Team. In alto: una riga per persona (barre con la breve descrizione).
+  // Sullo sfondo: la tinta della persona colora SOLO i progetti a cui lavora (project_ids; null = tutti,
+  // per chi lavora su tutti i progetti) — v. _absenceBandsFor più sotto, dentro il blocco di ogni progetto.
   const visibleAbsences = absences.filter(a => _inRange(a.start_date, a.end_date));
-
-  // In più, come le bande "sfondo" dei progetti (es. FERIE): una tinta verticale
-  // che attraversa tutto il grafico (tutti i clienti/progetti sotto), per rendere
-  // visibile a colpo d'occhio la sovrapposizione col periodo di assenza. Niente
-  // etichetta qui — quella leggibile è già nella riga dedicata sopra.
-  const absenceBgBandsHtml = visibleAbsences.map(a => {
+  const _absSpan = a => {
     const left = pct(a.start_date);
     const endExcl = new Date(a.end_date + 'T00:00:00'); endExcl.setDate(endExcl.getDate()+1);
     const width = Math.max(parseFloat(pct(_lds(endExcl))) - parseFloat(left), oneDayPct).toFixed(2);
-    const col = a.color || personColor(a.person);
-    return `<div class="gantt-bg-band" style="left:${left}%;width:${width}%;background:${col};border-color:${col};"></div>`;
-  }).join('');
+    return {left, width};
+  };
+  const _fmtShort = iso => iso.slice(8, 10) + '/' + iso.slice(5, 7);
+  const _absenceBandsFor = p => visibleAbsences
+    .filter(a => a.project_ids === null || a.project_ids.includes(p.id))
+    .map(a => { const {left, width} = _absSpan(a);
+      return `<div class="gantt-abs-band" style="left:${left}%;width:${width}%;background:${a.color || '#8b93d6'};" title="${escHtml(a.person)}${a.description ? ' — ' + escHtml(a.description) : ''}"></div>`; })
+    .join('');
 
-  const absenceRowsHtml = visibleAbsences.length ? `
+  // Periodi (frozen zone, UAT, produzione...): sfondo verticale per cliente (o solo per un suo progetto);
+  // senza cliente valgono per tutti. Sono note con tag "periodo", non righe del Gantt.
+  const visiblePeriods = (data.periods || []).filter(x => _inRange(x.start_date, x.end_date));
+  const _periodBandsFor = p => visiblePeriods
+    .filter(x => (!x.cliente || (p.client_name || '').toLowerCase() === x.cliente.toLowerCase())
+              && (!x.project || p.name.toLowerCase() === x.project.toLowerCase()))
+    .map(x => { const {left, width} = _absSpan(x);
+      return `<div class="gantt-period-band" style="left:${left}%;width:${width}%;--pc:${x.color};" title="${escHtml(x.content)} (${_fmtShort(x.start_date)}–${_fmtShort(x.end_date)})"><span>${escHtml(x.content)}</span></div>`; })
+    .join('');
+
+  // Chiusure ufficio (festività, ponti): fascia grigia su TUTTI i clienti, nello strato dei weekend.
+  window._ganttClosures = data.closures || [];
+  for (const c of window._ganttClosures.filter(c => _inRange(c.start_date, c.end_date))) {
+    const {left, width} = _absSpan(c);
+    weekendBandsHtml += `<div class="gantt-closure-band" style="left:${left}%;width:${width}%;" title="${escHtml(c.label)} (${_fmtShort(c.start_date)}–${_fmtShort(c.end_date)})"><span>${escHtml(c.label)}</span></div>`;
+  }
+  if (document.getElementById('closures-panel')?.style.display === 'block') renderClosuresPanel();
+
+  const people = new Map();
+  for (const a of visibleAbsences) {
+    if (!people.has(a.person_id)) people.set(a.person_id, {name: a.person, color: a.color || '#8b93d6', list: []});
+    people.get(a.person_id).list.push(a);
+  }
+  const absenceRowsHtml = people.size ? `
     <div class="gantt-row" style="margin-bottom:2px;position:relative;z-index:1;">
       <div class="gantt-row-label project">🌴 Assenze</div>
       <div class="gantt-row-track" style="height:4px;"><div class="gantt-track-bg" style="opacity:0.3"></div>${todayLine}</div>
     </div>
-    ${visibleAbsences.map(a => {
-      const barLeft = pct(a.start_date);
-      const endExcl = new Date(a.end_date + 'T00:00:00'); endExcl.setDate(endExcl.getDate()+1);
-      const barWidth = Math.max(parseFloat(pct(_lds(endExcl))) - parseFloat(barLeft), oneDayPct).toFixed(2);
-      const col = a.color || personColor(a.person);
-      return `
+    ${[...people.values()].map(person => `
       <div class="gantt-row">
-        <div class="gantt-row-label">${escHtml(a.person)}</div>
+        <div class="gantt-row-label"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${person.color};margin-right:6px;"></span>${escHtml(person.name)}</div>
         <div class="gantt-row-track">
           <div class="gantt-track-bg"></div>
           ${todayLine}
-          <div class="gantt-bar" style="left:${barLeft}%;width:${barWidth}%;background:${col};color:${_contrastText(col)};" title="${escHtml(a.person)}: ${a.start_date} → ${a.end_date}">
-            <span class="gantt-bar-label">🌴 ${escHtml(a.person)}</span>
-          </div>
+          ${person.list.map(a => { const {left, width} = _absSpan(a);
+            return `<div class="gantt-bar gantt-abs-bar" style="left:${left}%;width:${width}%;background:${person.color};color:${_contrastText(person.color)};" title="${escHtml(person.name)}: ${a.start_date} → ${a.end_date}${a.description ? ' — ' + escHtml(a.description) : ''}">
+              <span class="gantt-bar-label">${a.description ? escHtml(a.description) : 'assente'} <span style="opacity:.75;">${_fmtShort(a.start_date)}–${_fmtShort(a.end_date)}</span></span></div>`; }).join('')}
         </div>
-      </div>`;
-    }).join('')}
+      </div>`).join('')}
   ` : '';
 
   // Solo le fasi che ricadono nel perimetro visibile — un progetto compare nel
@@ -3208,6 +4333,7 @@ function renderGanttChart(data) {
       rowsHtml += `<div class="gantt-client-page">`;
       _lastClientKey = clientKey;
     }
+    const _projStart = rowsHtml.length;      // tutto ciò che segue, fino a fine progetto, finisce nel suo blocco
     const datedMs = _rangeDatedStreams(p);
     const projectLabel = p.client_name ? `${escHtml(p.client_name)} - ${escHtml(p.name)}` : escHtml(p.name);
     // Il periodo del progetto (se impostato) racchiude visivamente i suoi
@@ -3349,6 +4475,8 @@ function renderGanttChart(data) {
     // altrimenti un puntino/emoji di stato sull'unica data disponibile.
     for (const n of p.notes.filter(n => {
       if (hiddenNotes.has(n.id)) return false;
+      // Completati e già conclusi prima di oggi: sono storia, non servono a pianificare.
+      if (n.status === 'done' && (n.due_date || n.start_date || n.created_at) < todayStr) return false;
       // Solo inizio, nessuna scadenza: è lavoro aperto/in corso, senza una
       // fine nota — non va nascosto solo perché è iniziato più di qualche
       // giorno fa (il perimetro di default guarda solo 3gg indietro). Resta
@@ -3387,16 +4515,39 @@ function renderGanttChart(data) {
         : (isPlainTodo
             ? `<div class="gantt-diamond overdue" style="left:${pct(anchor)}%;background:${taskColor};" title="${escHtml(tooltip)}"></div>`
             : `<div class="gantt-note-emoji" style="left:${pct(anchor)}%;" title="${escHtml(tooltip)}">${STATUS_EMOJI[n.status] || '⬜'}</div>`);
+      const _isBlocker = (n.blocks || []).length > 0 && n.status !== 'done';
+      const _isBlocked = (n.blocked_by || []).length > 0 && n.status !== 'done';
+      const _depCls = (_isBlocker ? ' gantt-is-blocker' : '') + (_isBlocked ? ' gantt-is-blocked' : '');
+      const _depBadge = (_isBlocker ? '<span class="gantt-dep-badge" title="Blocca altri task">🚧</span>' : '')
+        + (_isBlocked ? '<span class="gantt-dep-badge" title="In attesa di un altro task">⛓️</span>' : '');
+      // Occorrenze future di un task ricorrente: sbiadite, solo indicative (nascono quando completi l'attuale).
+      const _durDays = hasBar ? Math.round((new Date(n.due_date) - new Date(n.start_date)) / 86400000) : 0;
+      const ghostHtml = (n.future || []).filter(f => _inRange(f, f)).map(f => {
+        const label = `🔁 ${n.content} — prossima occorrenza ${f} (si crea quando completi questa)`;
+        if (!hasBar) return `<div class="gantt-diamond gantt-ghost" style="left:${pct(f)}%;background:${p.color};" title="${escHtml(label)}"></div>`;
+        const fs = new Date(f + 'T00:00:00'); fs.setDate(fs.getDate() - _durDays);
+        const fl = pct(_lds(fs));
+        const fw = Math.max(parseFloat(pct(f)) - parseFloat(fl), oneDayPct).toFixed(2);
+        return `<div class="gantt-bar gantt-ghost" style="left:${fl}%;width:${fw}%;background:${p.color};" title="${escHtml(label)}"></div>`;
+      }).join('');
       rowsHtml += `
-      <div class="gantt-row gantt-notes-row">
-        <div class="gantt-row-label" style="${doneStyle}">
+      <div class="gantt-row gantt-notes-row${_depCls}">
+        <div class="gantt-row-label" style="${doneStyle}">${_depBadge}
           <a href="#" onclick="goToNote(event,'${n.created_at}')" title="${escHtml(tooltip)}" style="color:var(--text-dim);text-decoration:none;font-size:0.68rem;font-style:italic;" onmouseover="this.style.color='var(--accent)'" onmouseout="this.style.color='var(--text-dim)'">${escHtml(labelText)}</a>
         </div>
-        <div class="gantt-row-track" style="height:24px;">
+        <div class="gantt-row-track" style="height:24px;" data-nid="${n.id}" data-blocked-by="${(n.blocked_by || []).join(',')}">
           ${todayLine}
+          ${ghostHtml}
           ${markerHtml}
         </div>
       </div>`;
+    }
+    // Sfondo delle assenze: solo delle persone che lavorano su QUESTO progetto, disegnato nel suo blocco
+    const _bands = _periodBandsFor(p) + _absenceBandsFor(p);
+    if (_bands) {
+      const _segment = rowsHtml.slice(_projStart);
+      rowsHtml = rowsHtml.slice(0, _projStart)
+        + `<div class="gantt-proj-block"><div class="gantt-abs-layer">${_bands}</div>${_segment}</div>`;
     }
   }
   if (_lastClientKey !== undefined) rowsHtml += `</div>`;
@@ -3417,14 +4568,104 @@ function renderGanttChart(data) {
       </div>
     </div>
     <div class="gantt-body" style="position:relative;">
-      <div style="position:absolute;left:240px;right:0;top:0;bottom:0;overflow:hidden;pointer-events:none;z-index:0;">
+      <div style="position:absolute;left:15rem;right:0;top:0;bottom:0;overflow:hidden;pointer-events:none;z-index:0;">
         ${weekendBandsHtml}
-        ${bgBandsHtml}
-        ${absenceBgBandsHtml}
       </div>
       ${rowsHtml}
     </div>
   </div>`;
+  drawGanttDeps(chart);
+  if (!window._ganttDepsResizeBound) {
+    window._ganttDepsResizeBound = true;
+    window.addEventListener('resize', () => {
+      const c = document.getElementById('gantt-chart');
+      if (c && c.offsetParent) drawGanttDeps(c);
+    });
+  }
+}
+
+// Frecce blocker → task bloccato sopra il Gantt. Si misurano le posizioni reali
+// degli elementi (le righe sono separate), quindi va richiamata dopo ogni render/resize.
+function drawGanttDeps(chart) {
+  const body = chart.querySelector('.gantt-body');
+  if (!body) return;
+  const old = body.querySelector('.gantt-deps-svg');
+  if (old) old.remove();
+  const tracks = {};
+  body.querySelectorAll('.gantt-row-track[data-nid]').forEach(t => { tracks[t.dataset.nid] = t; });
+  const base = body.getBoundingClientRect();
+  const markerOf = t => t.querySelector('.gantt-bar:not(.gantt-ghost), .gantt-diamond:not(.gantt-ghost), .gantt-note-emoji');
+  const lines = [];
+  Object.values(tracks).forEach(t => {
+    const toM = markerOf(t);
+    if (!toM || !t.dataset.blockedBy) return;
+    const to = toM.getBoundingClientRect();
+    t.dataset.blockedBy.split(',').filter(Boolean).forEach(bid => {
+      const bt = tracks[bid];
+      const fromM = bt && markerOf(bt);
+      if (!fromM) return;  // blocker in un altro progetto/contesto non visibile: niente freccia
+      const from = fromM.getBoundingClientRect();
+      const done = bt.closest('.gantt-notes-row').querySelector('.gantt-row-label[style*="line-through"]');
+      const x1 = from.right - base.left, y1 = from.top + from.height / 2 - base.top;
+      const x2 = to.left - base.left,   y2 = to.top + to.height / 2 - base.top;
+      const mid = Math.max(x1 + 10, Math.min(x2 - 10, (x1 + x2) / 2));
+      const path = x2 >= x1 + 20
+        ? `M${x1},${y1} H${mid} V${y2} H${x2 - 2}`
+        : `M${x1},${y1} H${x1 + 10} V${(y1 + y2) / 2} H${x2 - 10} V${y2} H${x2 - 2}`;  // all'indietro: scalino
+      lines.push(`<path d="${path}" class="gantt-dep-line${done ? ' done' : ''}" marker-end="url(#gantt-arrow)"/>`);
+    });
+  });
+  if (!lines.length) return;
+  body.insertAdjacentHTML('beforeend',
+    `<svg class="gantt-deps-svg" width="${base.width}" height="${base.height}">
+       <defs><marker id="gantt-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+         <path d="M0,0 L8,4 L0,8 z" fill="var(--red)"/></marker></defs>${lines.join('')}</svg>`);
+}
+
+function toggleClosures() {
+  const p = document.getElementById('closures-panel');
+  p.style.display = p.style.display === 'block' ? 'none' : 'block';
+  if (p.style.display === 'block') renderClosuresPanel();
+}
+
+async function addItalianHolidays() {
+  const y = document.getElementById('closure-year');
+  const year = parseInt(y.value, 10) || new Date().getFullYear();
+  const res = await apiFetch(`/api/gantt/closures/italian-holidays?year=${year}`, {method: 'POST'});
+  if (!res.ok) { toast('Anno non valido', 'error'); return; }
+  const {added} = await res.json();
+  toast(added ? `Aggiunte ${added} festività ${year}` : `Festività ${year} già presenti`);
+  await loadGantt();
+}
+
+function renderClosuresPanel() {
+  const y = document.getElementById('closure-year');
+  if (!y.value) y.value = new Date().getFullYear();
+  const list = window._ganttClosures || [];
+  document.getElementById('closures-list').innerHTML = list.length
+    ? list.map(c => `<div style="display:flex;gap:8px;align-items:center;padding:2px 0;">
+        <span>🏢 <strong>${escHtml(c.label)}</strong> · ${c.start_date.split('-').reverse().join('/')}${c.end_date !== c.start_date ? ' → ' + c.end_date.split('-').reverse().join('/') : ''}</span>
+        <button class="gantt-btn-sm" type="button" onclick="removeClosure('${c.id}')" title="Elimina">✕</button></div>`).join('')
+    : '<div style="color:var(--text-muted);">Nessuna chiusura definita.</div>';
+}
+
+async function addClosure(e) {
+  e.preventDefault();
+  const start = document.getElementById('closure-start').value;
+  const end = document.getElementById('closure-end').value;
+  const label = document.getElementById('closure-label').value.trim();
+  if (!start) { toast('Indica la data di inizio', 'error'); return; }
+  const res = await apiFetch('/api/gantt/closures', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({start_date: start, end_date: end || null, label})});
+  if (!res.ok) { toast((await res.json().catch(() => ({}))).detail || 'Errore', 'error'); return; }
+  e.target.reset();
+  await loadGantt();
+}
+
+async function removeClosure(id) {
+  const res = await apiFetch(`/api/gantt/closures/${id}`, {method: 'DELETE'});
+  if (!res.ok) { toast('Errore eliminazione', 'error'); return; }
+  await loadGantt();
 }
 
 function getWeekNumber(d) {
@@ -3433,29 +4674,6 @@ function getWeekNumber(d) {
   date.setUTCDate(date.getUTCDate() + 4 - dayNum);
   const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
   return Math.ceil((((date - yearStart) / 86400000) + 1) / 7);
-}
-
-function toggleAddBgProject(btn) {
-  document.getElementById('gantt-bg-project-form').classList.toggle('open');
-}
-
-// Solo progetti "sfondo" (es. ferie) — i progetti normali si creano da soli
-// scrivendo una nota con cliente+progetto, v. _sync_project_client_from_note.
-async function addGanttProject(e) {
-  if (e) e.preventDefault();
-  const name = normalizeProject(document.getElementById('gantt-proj-name').value);
-  if (!name) return;
-  try {
-    await apiFetch('/api/gantt/projects', {
-      method: 'POST',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({name, color: ganttSelectedColor, is_background: true}),
-    });
-    document.getElementById('gantt-proj-name').value = '';
-    document.getElementById('gantt-bg-project-form').classList.remove('open');
-    toast('Progetto sfondo aggiunto', 'success');
-    await loadGantt();
-  } catch { toast('Errore', 'error'); }
 }
 
 async function deleteGanttProject(id, e) {
@@ -3603,11 +4821,79 @@ async function saveGanttPhase(e, phaseId) {
 }
 
 // ── Dependencies ──────────────────────────────────────────────────────────────
-const STATUS_ICON = {backlog:'🗂',todo:'⬜',wip:'🔄',waiting:'⏳',blocked:'🚫',done:'✅'};
+const STATUS_ICON = {todo:'⬜',wip:'🔄',waiting:'⏳',blocked:'🚫',done:'✅'};
 let _openDepsPanel = null;
 
+// La stessa scheda può essere disegnata in più viste (Note, Oggi, Clienti…) con gli stessi id:
+// getElementById restituirebbe la copia della vista NASCOSTA. Si usa sempre l'istanza visibile.
+function _visibleById(id) {
+  const all = document.querySelectorAll(`[id="${id}"]`);
+  // la visibilità si giudica dalla SCHEDA che contiene l'elemento: un pannello chiuso è display:none
+  // anche nella vista giusta, quindi non basta guardare l'elemento stesso
+  return [...all].find(el => ((el.closest('.note-item') || el).offsetParent !== null)) || all[0] || null;
+}
+
+// ── Link collegati a una nota (es. "Compilare Business Requirements" → il file nei Link) ──
+function _linkChipsHtml(noteId, links) {
+  return links.map(l => `<span class="dep-chip" style="display:inline-flex;gap:4px;align-items:center;">
+      <a href="${escHtml(l.url)}" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none;" title="${escHtml(l.url)}">🔗 ${escHtml(l.title)}</a>
+      <span onclick="detachLink(${noteId}, ${l.id})" title="Scollega dalla nota" style="cursor:pointer;opacity:.7;">✕</span></span>`).join('')
+    + `<span class="dep-chip add-dep" onclick="toggleLinkPanel(${noteId})" title="Collega un link salvato a questa nota">+ link</span>`;
+}
+
+function _refreshLinkChips(noteId, links) {
+  document.querySelectorAll(`[id="link-chips-${noteId}"]`).forEach(row => {
+    row.style.marginTop = links.length ? '5px' : '0';
+    row.innerHTML = _linkChipsHtml(noteId, links);
+  });
+}
+
+async function toggleLinkPanel(noteId) {
+  const panel = _visibleById(`link-panel-${noteId}`);
+  if (!panel) return;
+  if (panel.classList.contains('open')) { panel.classList.remove('open'); return; }
+  panel.classList.add('open');
+  await refreshLinkPanel(noteId);
+}
+
+async function refreshLinkPanel(noteId, query = '') {
+  const panel = _visibleById(`link-panel-${noteId}`);
+  if (!panel || !panel.classList.contains('open')) return;
+  const all = await (await apiFetch('/api/links?sort=title')).json();
+  const mine = all.filter(l => l.note_id === noteId);
+  _refreshLinkChips(noteId, mine);
+  const q = query.toLowerCase();
+  const matches = all.filter(l => l.note_id !== noteId
+    && (!q || [l.title, l.url, l.cliente, l.project].some(v => (v || '').toLowerCase().includes(q)))).slice(0, 8);
+  panel.innerHTML = `
+    <div class="deps-section-title">🔗 Collega un link salvato</div>
+    <input class="dep-search-input" id="link-search-${noteId}" value="${escHtml(query)}" placeholder="Cerca per nome, cliente, progetto…" autocomplete="off"
+           oninput="refreshLinkPanel(${noteId}, this.value)">
+    ${matches.length ? matches.map(l => `
+      <div class="dep-search-item" onclick="attachLink(${noteId}, ${l.id})" title="${escHtml(l.url)}">
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(l.title)}</span>
+        <span style="color:var(--text-dim);font-size:0.7rem;">${escHtml([l.cliente, l.project].filter(Boolean).join(' › '))}</span>
+      </div>`).join('') : '<div style="padding:6px 2px;color:var(--text-dim);font-size:0.75rem;">Nessun link trovato (salvalo prima nel tab 🔗 Link).</div>'}`;
+  if (query) { const i = document.getElementById(`link-search-${noteId}`); if (i) { i.focus(); i.setSelectionRange(query.length, query.length); } }
+}
+
+async function _setLinkNote(linkId, noteId) {
+  const res = await apiFetch(`/api/links/${linkId}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({note_id: noteId})});
+  if (!res.ok) toast('Errore', 'error');
+  return res.ok;
+}
+async function attachLink(noteId, linkId) { if (await _setLinkNote(linkId, noteId)) await refreshLinkPanel(noteId); }
+async function detachLink(noteId, linkId) {
+  if (await _setLinkNote(linkId, null)) {
+    const all = await (await apiFetch('/api/links?sort=title')).json();
+    _refreshLinkChips(noteId, all.filter(l => l.note_id === noteId));
+    await refreshLinkPanel(noteId);
+  }
+}
+
 async function toggleDepsPanel(noteId) {
-  const panel = document.getElementById(`deps-panel-${noteId}`);
+  const panel = _visibleById(`deps-panel-${noteId}`);
   if (!panel) return;
   if (panel.classList.contains('open')) {
     panel.classList.remove('open');
@@ -3616,8 +4902,7 @@ async function toggleDepsPanel(noteId) {
   }
   // Close any other open panel
   if (_openDepsPanel && _openDepsPanel !== noteId) {
-    const prev = document.getElementById(`deps-panel-${_openDepsPanel}`);
-    if (prev) prev.classList.remove('open');
+    document.querySelectorAll(`[id="deps-panel-${_openDepsPanel}"]`).forEach(el => el.classList.remove('open'));
   }
   _openDepsPanel = noteId;
   panel.innerHTML = '<div style="color:var(--text-dim);font-size:0.78rem;padding:4px 0;">Carico…</div>';
@@ -3626,7 +4911,7 @@ async function toggleDepsPanel(noteId) {
 }
 
 async function refreshDepsPanel(noteId) {
-  const panel = document.getElementById(`deps-panel-${noteId}`);
+  const panel = _visibleById(`deps-panel-${noteId}`);
   if (!panel || !panel.classList.contains('open')) return;
   const res = await apiFetch(`/api/notes/${noteId}/deps`);
   const data = await res.json();
@@ -3659,22 +4944,24 @@ async function refreshDepsPanel(noteId) {
 }
 
 function _refreshDepChips(noteId, data) {
-  const row = document.getElementById(`deps-chips-${noteId}`);
-  if (!row) return;
   const bl = data.blockers.length, bk = data.blocking.length;
-  row.style.marginTop = (bl || bk) ? '5px' : '0';
-  row.innerHTML = `
+  const html = `
     ${bl ? `<span class="dep-chip blocker" onclick="toggleDepsPanel(${noteId})">🚫 ${bl} blocker${bl>1?'s':''}</span>` : ''}
     ${bk ? `<span class="dep-chip blocking" onclick="toggleDepsPanel(${noteId})">▶ blocca ${bk}</span>` : ''}
     <span class="dep-chip add-dep" onclick="toggleDepsPanel(${noteId})">+ dipendenza</span>`;
+  // aggiorna tutte le copie della scheda (anche quelle nelle viste non visibili)
+  document.querySelectorAll(`[id="deps-chips-${noteId}"]`).forEach(row => {
+    row.style.marginTop = (bl || bk) ? '5px' : '0';
+    row.innerHTML = html;
+  });
 }
 
 let _depSearchTimer = null;
 async function searchDeps(noteId) {
   clearTimeout(_depSearchTimer);
   _depSearchTimer = setTimeout(async () => {
-    const q = document.getElementById(`dep-search-${noteId}`)?.value.trim();
-    const resultsEl = document.getElementById(`dep-results-${noteId}`);
+    const q = _visibleById(`dep-search-${noteId}`)?.value.trim();
+    const resultsEl = _visibleById(`dep-results-${noteId}`);
     if (!resultsEl) return;
     if (!q) { resultsEl.style.display = 'none'; return; }
 
@@ -3707,9 +4994,9 @@ async function addDep(noteId, blockerId) {
     body: JSON.stringify({blocker_id: blockerId}),
   });
   if (!res.ok) { const e = await res.json(); toast(e.detail || 'Errore', 'error'); return; }
-  const inp = document.getElementById(`dep-search-${noteId}`);
+  const inp = _visibleById(`dep-search-${noteId}`);
   if (inp) inp.value = '';
-  const rd = document.getElementById(`dep-results-${noteId}`);
+  const rd = _visibleById(`dep-results-${noteId}`);
   if (rd) rd.style.display = 'none';
   await refreshDepsPanel(noteId);
 }
@@ -4249,13 +5536,19 @@ async function _loadDocsForAnalysis() {
       return;
     }
 
+    // Clic sul NOME o sul pulsante ↗ = apre il documento; la casella (o il resto della riga) lo
+    // seleziona per l'analisi; 🗑 lo elimina (e toglie il file dal disco).
     const _item = (key, mime, name, relPath, size) => `
       <label class="doc-selector-item" id="dsel-${_safeDomId(key)}">
         <input type="checkbox" value="${escHtml(key)}" onchange="_syncSelectorStyle(this)">
-        <div style="min-width:0;">
-          <div class="doc-selector-name">${_fileIcon(mime, name)} ${escHtml(name)}</div>
+        <div style="min-width:0;flex:1;">
+          <div class="doc-selector-name doc-open-link" onclick="openDocItem(event, ${escHtml(JSON.stringify(key))})" title="Apri il documento">${_fileIcon(mime, name)} ${escHtml(name)}</div>
           <div class="doc-selector-meta">${escHtml(relPath.split('/').slice(0,-1).join(' / '))} · ${_fmtSize(size)}</div>
         </div>
+        <span class="doc-item-actions">
+          <button type="button" class="hide-btn" onclick="openDocItem(event, ${escHtml(JSON.stringify(key))})" title="Apri">↗</button>
+          <button type="button" class="hide-btn" onclick="deleteDocItem(event, ${escHtml(JSON.stringify(key))}, ${escHtml(JSON.stringify(name))})" title="Elimina il documento e il file">🗑</button>
+        </span>
       </label>`;
 
     let html = '';
@@ -4271,6 +5564,36 @@ async function _loadDocsForAnalysis() {
   } catch {
     list.innerHTML = '<div style="color:var(--red);font-size:0.8rem;">Errore nel caricamento</div>';
   }
+}
+
+// Apre il documento con l'app predefinita del sistema (allegato → per id; file della cartella → per percorso)
+async function openDocItem(e, key) {
+  e.preventDefault(); e.stopPropagation();        // non deve cambiare la selezione per l'analisi
+  try {
+    const res = key.startsWith('doc:')
+      ? await fetch(`/api/docs/${key.slice(4)}/open`, { method: 'POST' })
+      : await fetch('/api/docs/open-path', { method: 'POST', headers: {'Content-Type': 'application/json'},
+                                             body: JSON.stringify({rel_path: key.slice(7)}) });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || 'Impossibile aprire il file');
+  } catch (err) { toast(err.message || 'Impossibile aprire il file', 'error'); }
+}
+
+async function deleteDocItem(e, key, name) {
+  e.preventDefault(); e.stopPropagation();
+  const attached = key.startsWith('doc:');
+  const ok = await showConfirm('Eliminare il documento?',
+    `<strong>${escHtml(name)}</strong><br>` + (attached ? 'Viene tolto dalla nota a cui è allegato e ' : '')
+    + `il file viene rimosso anche dalla cartella documenti (su Mac finisce nel <strong>Cestino</strong>, da dove si può recuperare).`);
+  if (!ok) return;
+  try {
+    const res = attached
+      ? await fetch(`/api/docs/${key.slice(4)}?remove_file=true`, { method: 'DELETE' })
+      : await fetch(`/api/docs/by-path?rel_path=${encodeURIComponent(key.slice(7))}`, { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Eliminazione non riuscita');
+    toast(data.file_removed ? `Eliminato — file ${data.detail}` : `Allegato eliminato (${data.detail})`, 'success');
+  } catch (err) { toast(err.message || 'Eliminazione non riuscita', 'error'); }
+  _loadDocsForAnalysis();
 }
 
 const _MAX_ANALYSIS_DOCS = 5;
@@ -4567,54 +5890,214 @@ function initEditor() {
     localStorage.setItem('noted-editor-draft', ta.value);
     _editorPreview();
   });
+  ta.addEventListener('keydown', _editorKeydown);
+  _renderBreaksButton();
   _editorPreview();
+}
+
+// ── "Invio = a capo (<br>)": ogni riga andata a capo resta una riga a capo, in anteprima e nei file esportati ──
+const EDITOR_BREAKS_KEY = 'noted-editor-breaks';
+function editorBreaks() { return localStorage.getItem(EDITOR_BREAKS_KEY) !== '0'; }   // acceso di default
+
+function toggleEditorBreaks() {
+  localStorage.setItem(EDITOR_BREAKS_KEY, editorBreaks() ? '0' : '1');
+  _renderBreaksButton();
+  _editorPreview();
+  toast(editorBreaks() ? 'Invio = a capo: attivo' : 'Invio = a capo: spento (le righe consecutive si uniscono, come in Markdown standard)', 'info');
+}
+
+function _renderBreaksButton() {
+  const b = document.getElementById('editor-breaks-btn');
+  if (!b) return;
+  const on = editorBreaks();
+  b.style.background = on ? 'var(--accent-dim)' : '';
+  b.style.borderColor = on ? 'var(--accent)' : 'var(--border)';
+  b.style.color = on ? 'var(--accent)' : 'var(--text-muted)';
+  b.title = on ? 'Invio = a capo (<br>): ATTIVO — clicca per usare il Markdown standard (le righe consecutive si uniscono)'
+               : 'Invio = a capo (<br>): spento — clicca per attivarlo';
 }
 
 function _editorPreview() {
   const ta = document.getElementById('editor-textarea');
   const preview = document.getElementById('editor-preview');
   if (!ta || !preview) return;
-  preview.innerHTML = typeof marked !== 'undefined'
-    ? renderMarkdown(ta.value || '')
-    : '<em>marked.js non caricato</em>';
+  if (typeof marked === 'undefined') { preview.innerHTML = '<em>marked.js non caricato</em>'; return; }
+  const html = marked.parse(ta.value || '', { breaks: editorBreaks() });
+  preview.innerHTML = typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(html) : escHtml(ta.value || '');
+}
+
+// ── Modifica del testo: passa da execCommand così ⌘Z (Annulla) funziona anche dopo i pulsanti della barra ──
+function _edReplace(ta, start, end, text, selStart, selEnd) {
+  ta.focus();
+  ta.setSelectionRange(start, end);
+  let ok = false;
+  try { ok = document.execCommand('insertText', false, text); } catch { /* ripiego sotto */ }
+  if (!ok) {
+    ta.setRangeText(text, start, end, 'end');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  ta.setSelectionRange(selStart ?? start + text.length, selEnd ?? selStart ?? start + text.length);
+}
+
+// righe interessate dalla selezione: da inizio della prima a fine dell'ultima
+function _edLineRange(ta) {
+  const v = ta.value;
+  const start = ta.selectionStart;
+  let end = ta.selectionEnd;
+  if (end > start && v[end - 1] === '\n') end -= 1;          // selezione che termina a inizio riga: non includerla
+  const lineStart = v.lastIndexOf('\n', start - 1) + 1;
+  let lineEnd = v.indexOf('\n', end);
+  if (lineEnd === -1) lineEnd = v.length;
+  return { lineStart, lineEnd, text: v.slice(lineStart, lineEnd) };
+}
+
+// racchiude/toglie i simboli attorno alla selezione (grassetto, corsivo, codice nella riga)
+function _edToggleWrap(ta, marker, placeholder) {
+  const v = ta.value, s0 = ta.selectionStart, e0 = ta.selectionEnd, m = marker.length;
+  const sel = v.slice(s0, e0);
+  if (sel && v.slice(s0 - m, s0) === marker && v.slice(e0, e0 + m) === marker) {          // già racchiuso: togli
+    _edReplace(ta, s0 - m, e0 + m, sel, s0 - m, e0 - m);
+    return;
+  }
+  if (sel.length > m * 2 && sel.startsWith(marker) && sel.endsWith(marker)) {            // selezione include i simboli
+    const inner = sel.slice(m, -m);
+    _edReplace(ta, s0, e0, inner, s0, s0 + inner.length);
+    return;
+  }
+  const text = sel || placeholder;
+  _edReplace(ta, s0, e0, marker + text + marker, s0 + m, s0 + m + text.length);
+}
+
+const _EDIT_PREFIX = {
+  h1:    { make: () => '# ',     test: /^#\s+/ },
+  h2:    { make: () => '## ',    test: /^##\s+/ },
+  h3:    { make: () => '### ',   test: /^###\s+/ },
+  ul:    { make: () => '- ',     test: /^[-*+]\s+(?!\[[ xX]\])/ },
+  ol:    { make: i => `${i + 1}. `, test: /^\d+\.\s+/ },
+  task:  { make: () => '- [ ] ', test: /^[-*+]\s+\[[ xX]\]\s+/ },
+  quote: { make: () => '> ',     test: /^>\s?/ },
+};
+const _ANY_PREFIX = /^(#{1,6}\s+|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+\.\s+|>\s?)/;
+
+// titoli, liste, citazione: si applicano a tutte le righe selezionate; se le hanno già tutte, si tolgono
+function _edTogglePrefix(ta, kind) {
+  const { lineStart, lineEnd, text } = _edLineRange(ta);
+  const def = _EDIT_PREFIX[kind];
+  const lines = text.split('\n');
+  const split = l => { const m = l.match(/^(\s*)(.*)$/); return [m[1], m[2]]; };
+  const filled = lines.filter(l => l.trim());
+  const allHave = filled.length > 0 && filled.every(l => def.test.test(split(l)[1]));
+  let n = 0;
+  const out = lines.map(l => {
+    const [indent, body] = split(l);
+    if (!l.trim() && lines.length > 1) return l;                          // le righe vuote restano vuote
+    const bare = body.replace(allHave ? def.test : _ANY_PREFIX, '');
+    return allHave ? indent + bare : indent + def.make(n++) + (bare || (lines.length === 1 ? '' : bare));
+  });
+  const joined = out.join('\n');
+  const caret = lineStart + joined.length;
+  _edReplace(ta, lineStart, lineEnd, joined, lines.length === 1 ? caret : lineStart, caret);
+}
+
+// blocchi (codice, linea, tabella) sempre su righe proprie
+function _edInsertBlock(ta, block, caretInBlock) {
+  const v = ta.value, s0 = ta.selectionStart, e0 = ta.selectionEnd;
+  const before = v.slice(0, s0), after = v.slice(e0);
+  const lead = before === '' || before.endsWith('\n\n') ? '' : (before.endsWith('\n') ? '\n' : '\n\n');
+  const tail = after === '' || after.startsWith('\n\n') ? '\n' : (after.startsWith('\n') ? '\n' : '\n\n');
+  const text = lead + block + tail;
+  const base = s0 + lead.length;
+  _edReplace(ta, s0, e0, text, base + (caretInBlock ?? block.length), base + (caretInBlock ?? block.length));
 }
 
 function editorCmd(cmd) {
   const ta = document.getElementById('editor-textarea');
-  const start = ta.selectionStart;
-  const end = ta.selectionEnd;
-  const sel = ta.value.substring(start, end);
-  let insert = '';
-  let offset = 0;
-
+  ta.focus();
+  const s0 = ta.selectionStart, e0 = ta.selectionEnd, sel = ta.value.slice(s0, e0);
   switch (cmd) {
-    case 'bold':   insert = `**${sel || 'testo'}**`; offset = sel ? 0 : 2; break;
-    case 'italic': insert = `*${sel || 'testo'}*`;   offset = sel ? 0 : 1; break;
-    case 'h1':     insert = `\n# ${sel || 'Titolo'}\n`; offset = 3; break;
-    case 'h2':     insert = `\n## ${sel || 'Titolo'}\n`; offset = 4; break;
-    case 'h3':     insert = `\n### ${sel || 'Titolo'}\n`; offset = 5; break;
-    case 'ul':     insert = `\n- ${sel || 'elemento'}\n`; offset = 3; break;
-    case 'ol':     insert = `\n1. ${sel || 'elemento'}\n`; offset = 4; break;
-    case 'code':
-      if (sel.includes('\n')) {
-        insert = `\`\`\`\n${sel || 'codice'}\n\`\`\``;
-        offset = 4;
-      } else {
-        insert = `\`${sel || 'codice'}\``;
-        offset = sel ? 0 : 1;
-      }
+    case 'bold':   _edToggleWrap(ta, '**', 'testo'); break;
+    case 'italic': _edToggleWrap(ta, '*', 'testo'); break;
+    case 'code':   _edToggleWrap(ta, '`', 'codice'); break;
+    case 'h1': case 'h2': case 'h3': case 'ul': case 'ol': case 'task': case 'quote':
+      _edTogglePrefix(ta, cmd); break;
+    case 'codeblock': {                                                     // sempre su più righe
+      const body = sel || '';
+      const block = '```\n' + body + '\n```';
+      _edInsertBlock(ta, block, 4 + body.length);                           // cursore alla fine del codice (o dentro, se vuoto)
       break;
+    }
+    case 'hr': _edInsertBlock(ta, '---'); break;
+    case 'link': {
+      const isUrl = /^(https?:\/\/|www\.)\S+$/i.test(sel.trim());
+      if (isUrl) _edReplace(ta, s0, e0, `[testo](${sel.trim()})`, s0 + 1, s0 + 6);
+      else { const label = sel || 'testo'; _edReplace(ta, s0, e0, `[${label}](https://)`, s0 + label.length + 3, s0 + label.length + 11); }
+      break;
+    }
     case 'table':
-      insert = '\n| Colonna 1 | Colonna 2 | Colonna 3 |\n|-----------|-----------|------------|\n| cella     | cella     | cella      |\n';
-      offset = 2;
+      _edInsertBlock(ta, '| Colonna 1 | Colonna 2 | Colonna 3 |\n|-----------|-----------|-----------|\n| cella     | cella     | cella     |', 2);
       break;
   }
+}
 
-  ta.setRangeText(insert, start, end, 'end');
-  if (!sel) ta.setSelectionRange(start + offset, start + offset + (sel || cmd === 'table' ? 0 : insert.length - offset * 2));
-  ta.focus();
-  localStorage.setItem('noted-editor-draft', ta.value);
-  _editorPreview();
+// Scorciatoie e comodità nell'area di testo
+function _editorKeydown(e) {
+  const ta = e.target;
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && !e.altKey && !e.shiftKey) {
+    const cmd = { KeyB: 'bold', KeyI: 'italic', KeyE: 'code' }[e.code];
+    if (cmd) { e.preventDefault(); editorCmd(cmd); return; }
+  }
+  if (mod && e.altKey && !e.shiftKey) {
+    const cmd = { Digit1: 'h1', Digit2: 'h2', Digit3: 'h3', KeyC: 'codeblock', KeyL: 'link', Minus: 'hr' }[e.code];
+    if (cmd) { e.preventDefault(); editorCmd(cmd); return; }
+  }
+  if (mod && e.shiftKey && !e.altKey) {
+    const cmd = { Digit7: 'ol', Digit8: 'ul', Digit9: 'task', Period: 'quote' }[e.code];
+    if (cmd) { e.preventDefault(); editorCmd(cmd); return; }
+  }
+  if (e.key === 'Enter' && !e.shiftKey && !mod && !e.altKey && ta.selectionStart === ta.selectionEnd) { _editorEnter(e, ta); return; }
+  if (e.key === 'Tab' && !mod && !e.altKey) _editorTab(e, ta);
+}
+
+// Invio in una lista: continua l'elenco (stesso simbolo, numero successivo, nuova casella); su una voce vuota lo chiude
+function _editorEnter(e, ta) {
+  const v = ta.value, pos = ta.selectionStart;
+  const lineStart = v.lastIndexOf('\n', pos - 1) + 1;
+  const lineEnd = (() => { const k = v.indexOf('\n', pos); return k === -1 ? v.length : k; })();
+  const line = v.slice(lineStart, lineEnd);
+  const m = line.match(/^(\s*)([-*+] \[[ xX]\] |[-*+] |\d+\. |> ?)(.*)$/);
+  if (!m) return;
+  const [, indent, marker, content] = m;
+  const contentStart = lineStart + indent.length + marker.length;
+  if (pos < contentStart) return;                                            // cursore dentro il simbolo: comportamento normale
+  e.preventDefault();
+  if (!content.trim()) {                                                     // voce vuota: chiude la lista (o riduce il rientro)
+    if (indent.length >= 2) _edReplace(ta, lineStart, lineEnd, indent.slice(2) + marker);
+    else _edReplace(ta, lineStart, lineEnd, '');
+    return;
+  }
+  let next = marker;
+  if (/^\d+\. $/.test(marker)) next = `${parseInt(marker, 10) + 1}. `;
+  else if (/\[[ xX]\]/.test(marker)) next = marker.replace(/\[[ xX]\]/, '[ ]');
+  // se si spezza una voce a metà, gli spazi che restavano all'inizio della parte spostata si perdono (niente "-  testo")
+  const spaces = (v.slice(pos, lineEnd).match(/^ */) || [''])[0].length;
+  _edReplace(ta, pos, pos + spaces, '\n' + indent + next);
+}
+
+// Tab / Maiusc+Tab: rientro di liste e righe selezionate (altrove Tab resta lo spostamento del focus, per accessibilità)
+function _editorTab(e, ta) {
+  const { lineStart, lineEnd, text } = _edLineRange(ta);
+  const multi = text.includes('\n');
+  const isList = /^\s*([-*+] |\d+\. |> ?)/.test(text);
+  if (!multi && !isList) return;
+  e.preventDefault();
+  const lines = text.split('\n');
+  const out = e.shiftKey ? lines.map(l => l.replace(/^( {1,2}|\t)/, '')) : lines.map(l => (l.trim() ? '  ' + l : l));
+  const joined = out.join('\n');
+  const delta = joined.length - text.length;
+  const keepSel = multi || ta.selectionStart !== ta.selectionEnd;
+  const caret = Math.max(lineStart, ta.selectionStart + (e.shiftKey ? Math.max(delta, -2) : 2));
+  _edReplace(ta, lineStart, lineEnd, joined, keepSel ? lineStart : caret, keepSel ? lineStart + joined.length : caret);
 }
 
 function editorClear() {
@@ -4637,7 +6120,7 @@ async function editorExport(format) {
     const res = await fetch(`/api/editor/export/${format}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content, filename }),
+      body: JSON.stringify({ content, filename, breaks: editorBreaks() }),
     });
     if (!res.ok) {
       const err = await res.json();

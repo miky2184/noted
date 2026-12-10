@@ -42,7 +42,7 @@
     background: var(--bg);
     color: var(--text);
     min-height: 100vh;
-    font-size: 14px;
+    font-size: 0.875rem;
   }
 
   /* ── Header ──────────────────────────────────────────── */
@@ -66,7 +66,7 @@
   .date-nav { display: flex; align-items: center; gap: 8px; margin-left: auto; }
   .date-nav button {
     background: var(--surface2); border: 1px solid var(--border); color: var(--text-muted);
-    width: 28px; height: 28px; border-radius: 6px; cursor: pointer; font-size: 13px;
+    width: 28px; height: 28px; border-radius: 6px; cursor: pointer; font-size: 0.8125rem;
     display: flex; align-items: center; justify-content: center; transition: all 0.15s;
   }
   .date-nav button:hover { border-color: var(--border-hover); color: var(--text); }
@@ -80,7 +80,7 @@
   /* ── Layout ──────────────────────────────────────────── */
   .layout {
     display: grid;
-    grid-template-columns: 1fr 360px;
+    grid-template-columns: 1fr 22.5rem;
     height: calc(100vh - 52px);
   }
   .main { padding: 20px 24px; overflow-y: auto; position: relative; }
@@ -164,7 +164,7 @@
   .note-id { font-size: 0.68rem; color: var(--text-dim); margin-left: auto; margin-right: 4px; }
   .delete-btn {
     opacity: 0; background: none; border: none; cursor: pointer; color: var(--text-dim);
-    font-size: 14px; padding: 2px 4px; border-radius: 4px; transition: all 0.15s; line-height: 1;
+    font-size: 0.875rem; padding: 2px 4px; border-radius: 4px; transition: all 0.15s; line-height: 1;
   }
   .delete-btn:hover { color: var(--red); background: rgba(248,113,113,0.1); }
   .note-content {
@@ -193,9 +193,7 @@
 
   /* ── Status ──────────────────────────────────────────── */
   .status { font-size: 0.68rem; font-weight: 600; padding: 1px 6px; border-radius: 8px; }
-  .status-backlog  { background: rgba(100,116,139,0.15); color: #94a3b8; }
   .status-todo     { background: rgba(96,165,250,0.12); color: var(--blue); }
-  .status-discuss  { background: rgba(34,211,238,0.12); color: #22d3ee; }
   .status-wip      { background: rgba(251,191,36,0.12); color: var(--yellow); }
   .status-waiting  { background: rgba(167,139,250,0.15); color: #a78bfa; }
   .status-blocked  { background: rgba(248,113,113,0.15); color: var(--red); }
@@ -217,7 +215,7 @@
   }
   .filter-chip button {
     background: none; border: none; cursor: pointer; color: var(--accent);
-    font-size: 12px; padding: 0; line-height: 1; opacity: 0.7;
+    font-size: 0.75rem; padding: 0; line-height: 1; opacity: 0.7;
   }
   .filter-chip button:hover { opacity: 1; }
 
@@ -273,7 +271,7 @@
   .recap-day-active .recap-day-date { color: var(--accent); }
   .recap-delete-btn {
     flex-shrink: 0; background: none; border: none; cursor: pointer; color: var(--text-dim);
-    font-size: 12px; padding: 2px 4px; border-radius: 4px; transition: all 0.15s; opacity: 0;
+    font-size: 0.75rem; padding: 2px 4px; border-radius: 4px; transition: all 0.15s; opacity: 0;
   }
   .recap-day:hover .recap-delete-btn { opacity: 1; }
   .recap-delete-btn:hover { color: var(--red); background: rgba(248,113,113,0.1); }
@@ -293,7 +291,7 @@
   .theme-btn {
     background: var(--surface2); border: 1px solid var(--border);
     color: var(--text-muted); width: 32px; height: 32px; border-radius: 8px;
-    cursor: pointer; font-size: 15px; display: flex; align-items: center;
+    cursor: pointer; font-size: 0.9375rem; display: flex; align-items: center;
     justify-content: center; transition: all 0.15s; margin-left: 8px;
   }
   .theme-btn:hover { border-color: var(--border-hover); color: var(--text); }
@@ -397,9 +395,11 @@
   .board-filter-input::placeholder { color: var(--text-dim); }
   .board-filter-check { display: inline-flex; align-items: center; gap: 5px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; color: var(--text-muted); font-size: 0.78rem; padding: 5px 9px; cursor: pointer; }
   .board-filter-check input { accent-color: var(--accent); }
-  .board-container { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: start; }
+  .board-container { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: start; }
   .board-col { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); display: flex; flex-direction: column; max-height: calc(50vh - 100px); }
   .board-col-header { padding: 10px 12px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .board-col-toggle { margin-left: auto; background: none; border: none; color: var(--text-muted); cursor: pointer; font-size: 0.9rem; padding: 0 4px; }
+  .board-col.collapsed .board-col-body { flex: none; min-height: 34px; border: 1px dashed var(--border); border-radius: 6px; margin: 8px; }
   .board-col-title { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; }
   .board-col-body { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
   .board-card { background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 11px; transition: border-color 0.15s; border-left: 3px solid transparent; position: relative; cursor: pointer; display: flex; flex-direction: column; gap: 5px; }
@@ -438,7 +438,7 @@
   .shortcut-row { display: flex; align-items: center; justify-content: space-between; padding: 5px 0; font-size: 0.82rem; color: var(--text-muted); border-bottom: 1px solid var(--border); }
   .shortcut-row:last-child { border-bottom: none; }
   .kbd { background: var(--surface2); border: 1px solid var(--border); border-radius: 4px; padding: 2px 8px; font-family: monospace; font-size: 0.75rem; color: var(--text-muted); }
-  .shortcuts-btn { background: var(--surface2); border: 1px solid var(--border); color: var(--text-muted); width: 28px; height: 28px; border-radius: 6px; cursor: pointer; font-size: 12px; display: flex; align-items: center; justify-content: center; transition: all 0.15s; font-family: monospace; font-weight: 700; }
+  .shortcuts-btn { background: var(--surface2); border: 1px solid var(--border); color: var(--text-muted); width: 28px; height: 28px; border-radius: 6px; cursor: pointer; font-size: 0.75rem; display: flex; align-items: center; justify-content: center; transition: all 0.15s; font-family: monospace; font-weight: 700; }
   .shortcuts-btn:hover { border-color: var(--border-hover); color: var(--text); }
 
   /* ── Backup menu ─────────────────────────────────────── */
@@ -487,19 +487,19 @@
   .ctx-menu-item:hover .ctx-item-actions { opacity: 1; }
   .ctx-star-btn {
     background: none; border: none; cursor: pointer; color: var(--text-dim);
-    font-size: 13px; padding: 1px 3px; border-radius: 3px; transition: all 0.15s; line-height: 1;
+    font-size: 0.8125rem; padding: 1px 3px; border-radius: 3px; transition: all 0.15s; line-height: 1;
     flex-shrink: 0;
   }
   .ctx-star-btn:hover { color: var(--yellow); }
   .ctx-star-btn.favorite { color: var(--yellow); }
   .ctx-rename-btn {
     background: none; border: none; cursor: pointer; color: var(--text-dim);
-    font-size: 12px; padding: 1px 4px; border-radius: 3px; transition: all 0.15s;
+    font-size: 0.75rem; padding: 1px 4px; border-radius: 3px; transition: all 0.15s;
   }
   .ctx-rename-btn:hover { color: var(--accent); }
   .ctx-delete-btn {
     background: none; border: none; cursor: pointer; color: var(--text-dim);
-    font-size: 11px; padding: 1px 4px; border-radius: 3px; transition: all 0.15s;
+    font-size: 0.6875rem; padding: 1px 4px; border-radius: 3px; transition: all 0.15s;
   }
   .ctx-delete-btn:hover { color: var(--red); }
   .ctx-rename-input {
@@ -534,11 +534,11 @@
   .gantt-project-header:hover { background: var(--surface2); }
   .gantt-project-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
   .gantt-project-name { font-size: 0.84rem; font-weight: 600; flex: 1; color: var(--text); }
-  .gantt-project-del { opacity: 0; background: none; border: none; cursor: pointer; color: var(--text-dim); font-size: 12px; padding: 1px 4px; border-radius: 4px; transition: all 0.15s; }
+  .gantt-project-del { opacity: 0; background: none; border: none; cursor: pointer; color: var(--text-dim); font-size: 0.75rem; padding: 1px 4px; border-radius: 4px; transition: all 0.15s; }
   .gantt-project-header:hover .gantt-project-del { opacity: 1; }
   .gantt-project-del:hover { color: var(--red); background: rgba(248,113,113,0.1); }
   .gantt-project-header:hover .gantt-project-archive { opacity: 1 !important; }
-  .gantt-project-archive { background: none; border: none; cursor: pointer; font-size: 13px; padding: 1px 4px; border-radius: 4px; transition: all 0.15s; }
+  .gantt-project-archive { background: none; border: none; cursor: pointer; font-size: 0.8125rem; padding: 1px 4px; border-radius: 4px; transition: all 0.15s; }
   .gantt-project-archive:hover { background: var(--surface2); }
   .gantt-archive-section { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px; }
   .gantt-archive-toggle { display: flex; align-items: center; gap: 6px; width: 100%; background: none; border: none; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; padding: 5px 4px; cursor: pointer; border-radius: 6px; transition: all 0.15s; text-align: left; }
@@ -560,7 +560,7 @@
      del secondo campo può risultare tagliata/non cliccabile. */
   .gantt-ms-edit-dates { display: flex; flex-direction: column; gap: 4px; }
   .gantt-ms-edit-actions { display: flex; gap: 4px; }
-  .gantt-ms-del { opacity: 0; background: none; border: none; cursor: pointer; color: var(--text-dim); font-size: 11px; padding: 1px 3px; border-radius: 3px; margin-left: auto; transition: all 0.15s; }
+  .gantt-ms-del { opacity: 0; background: none; border: none; cursor: pointer; color: var(--text-dim); font-size: 0.6875rem; padding: 1px 3px; border-radius: 3px; margin-left: auto; transition: all 0.15s; }
   .gantt-ms-del:hover { color: var(--red); }
   .gantt-add-ms-form { padding: 4px 0 8px 26px; display: none; flex-direction: column; gap: 4px; }
   .gantt-add-ms-form.open { display: flex; }
@@ -587,7 +587,7 @@
   .gantt-empty { color: var(--text-muted); font-size: 0.85rem; padding: 40px; text-align: center; line-height: 2; }
   .gantt-container { min-width: 500px; }
   .gantt-header-row { display: flex; margin-bottom: 6px; position: sticky; top: 0; background: var(--bg); z-index: 10; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
-  .gantt-label-col { width: 240px; flex-shrink: 0; }
+  .gantt-label-col { width: 15rem; flex-shrink: 0; }
   .gantt-scale { flex: 1; position: relative; }
   .gantt-scale-mark { position: absolute; font-size: 0.62rem; color: var(--text-muted); border-left: 1px solid var(--border); padding-left: 3px; overflow: hidden; white-space: nowrap; }
   .gantt-month-mark { position: absolute; font-size: 0.65rem; font-weight: 700; color: var(--text); border-left: 2px solid var(--border-hover); padding-left: 4px; text-transform: capitalize; overflow: hidden; white-space: nowrap; }
@@ -595,20 +595,6 @@
   .gantt-day-mark.workday { color: var(--text-muted); }
   .gantt-day-mark.weekend { color: var(--accent); font-weight: 700; }
   .gantt-weekend-band { position: absolute; top: 0; bottom: 0; background: rgba(100,116,139,0.06); pointer-events: none; z-index: 0; }
-  .gantt-bg-band {
-    position: absolute; top: 0; bottom: 0;
-    opacity: 0.22; pointer-events: none; z-index: 0;
-    border-left: 2px solid; border-right: 2px solid;
-    box-shadow: inset 0 0 0 999px rgba(255,255,255,0.03);
-  }
-  .gantt-bg-label {
-    position: absolute; top: 2px; left: 2px;
-    font-size: 0.64rem; font-weight: 800;
-    padding: 1px 7px; border-radius: 999px;
-    pointer-events: none; z-index: 1;
-    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.3);
-  }
 
   /* ── Dependencies ────────────────────────────────────── */
   .dep-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 0.68rem; padding: 1px 6px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; transition: all 0.15s; line-height: 1.5; }
@@ -626,7 +612,7 @@
   .dep-item-id { font-size: 0.68rem; color: var(--text-dim); flex-shrink: 0; }
   .dep-item-content { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
   .dep-item-status { font-size: 0.65rem; padding: 1px 5px; border-radius: 6px; flex-shrink: 0; }
-  .dep-remove-btn { background: none; border: none; cursor: pointer; color: var(--text-dim); font-size: 11px; padding: 1px 3px; border-radius: 3px; margin-left: auto; flex-shrink: 0; transition: all 0.15s; opacity: 0; }
+  .dep-remove-btn { background: none; border: none; cursor: pointer; color: var(--text-dim); font-size: 0.6875rem; padding: 1px 3px; border-radius: 3px; margin-left: auto; flex-shrink: 0; transition: all 0.15s; opacity: 0; }
   .dep-item:hover .dep-remove-btn { opacity: 1; }
   .dep-remove-btn:hover { color: var(--red); background: rgba(248,113,113,0.1); }
   .dep-add-row { display: flex; gap: 6px; margin-top: 8px; }
@@ -640,7 +626,7 @@
   .dep-search-item .dep-item-id { min-width: 28px; }
   .gantt-body { }
   .gantt-row { display: flex; align-items: center; margin-bottom: 5px; min-height: 30px; }
-  .gantt-row-label { width: 240px; flex-shrink: 0; font-size: 0.8rem; color: var(--text-muted); padding-right: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gantt-row-label { width: 15rem; flex-shrink: 0; font-size: 0.8rem; color: var(--text-muted); padding-right: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .gantt-row-label.project { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); margin-top: 10px; }
   .gantt-row.project-divider .gantt-row-track { border-top: 1px solid var(--border); height: 1px; }
   .gantt-row-track { flex: 1; position: relative; height: 28px; }
@@ -660,9 +646,17 @@
   .gantt-diamond.future  { background: var(--accent); }
   .gantt-diamond.done    { background: var(--green); }
   /* Nota con stato diverso da todo: l'emoji di stato al posto del rombo generico */
-  .gantt-note-emoji { position: absolute; top: 50%; left: 0; transform: translate(-50%, -50%); font-size: 14px; line-height: 1; cursor: pointer; z-index: 10; transition: transform 0.15s; }
+  .gantt-note-emoji { position: absolute; top: 50%; left: 0; transform: translate(-50%, -50%); font-size: 0.875rem; line-height: 1; cursor: pointer; z-index: 10; transition: transform 0.15s; }
   .gantt-note-emoji:hover { transform: translate(-50%, -50%) scale(1.3); }
   .gantt-notes-row { align-items: flex-start; }
+  .gantt-ghost { opacity: 0.22; pointer-events: auto; border: 1px dashed var(--text-dim); }
+  .gantt-deps-svg { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 5; overflow: visible; }
+  .gantt-dep-line { fill: none; stroke: var(--red); stroke-width: 1.5; opacity: 0.85; }
+  .gantt-dep-line.done { stroke-dasharray: 3 3; opacity: 0.4; }
+  .gantt-is-blocker .gantt-bar, .gantt-is-blocker .gantt-diamond { box-shadow: 0 0 0 2px var(--red); }
+  .gantt-is-blocked .gantt-bar, .gantt-is-blocked .gantt-diamond { outline: 2px dashed var(--yellow); outline-offset: 1px; }
+  .gantt-dep-badge { margin-right: 3px; font-style: normal; }
+  @media print { .gantt-deps-svg { display: none; } }
   .gantt-notes-row .gantt-row-label { font-size: 0.65rem; color: var(--text-dim); font-style: italic; white-space: normal; overflow: visible; text-overflow: unset; overflow-wrap: break-word; padding-top: 3px; }
   .gantt-notes-row .gantt-row-track { height: 26px; }
 
@@ -680,7 +674,7 @@
     font-family: inherit;
   }
   .mobile-nav-btn.active { color: var(--accent); }
-  .mobile-nav-icon { font-size: 20px; line-height: 1; }
+  .mobile-nav-icon { font-size: 1.25rem; line-height: 1; }
   .mobile-nav-label { font-size: 0.58rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
   .mobile-fab {
     display: none;
@@ -688,7 +682,7 @@
     position: fixed; bottom: 72px; right: 16px;
     width: 52px; height: 52px; border-radius: 50%;
     background: var(--accent); color: #0d0f1a;
-    border: none; font-size: 28px; line-height: 1;
+    border: none; font-size: 1.75rem; line-height: 1;
     cursor: pointer; box-shadow: 0 4px 20px rgba(129,140,248,0.45);
     z-index: 151; transition: transform 0.25s, box-shadow 0.2s;
   }
@@ -722,7 +716,7 @@
     .sidebar-backdrop { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 249; }
     .sidebar-backdrop.show { display: block; }
     .sidebar-mobile-header { display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
-    .sidebar-mobile-close { background: none; border: none; color: var(--text-muted); font-size: 20px; cursor: pointer; padding: 4px; line-height: 1; }
+    .sidebar-mobile-close { background: none; border: none; color: var(--text-muted); font-size: 1.25rem; cursor: pointer; padding: 4px; line-height: 1; }
 
     /* Add form → bottom sheet */
     .add-form {
@@ -759,12 +753,12 @@
 
     /* Note cards: bigger touch targets */
     .note-item { padding: 13px 14px; margin-bottom: 10px; }
-    .delete-btn { opacity: 0.5; font-size: 16px; padding: 4px 6px; }
+    .delete-btn { opacity: 0.5; font-size: 1rem; padding: 4px 6px; }
     .note-meta { gap: 6px; margin-bottom: 7px; }
     .status, .priority { padding: 3px 8px; font-size: 0.7rem; }
 
     /* Board: horizontal scroll (una riga sola su schermi stretti, più leggibile di 2 righe compresse) */
-    .board-container { grid-template-columns: repeat(8, min(220px, 78vw)); overflow-x: auto; padding-bottom: 8px; }
+    .board-container { grid-template-columns: repeat(6, min(220px, 78vw)); overflow-x: auto; padding-bottom: 8px; }
     .board-col { max-height: calc(100dvh - 185px); }
     .board-filters { gap: 6px; }
     .focus-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -805,12 +799,12 @@
   #ptr-indicator .ptr-spinner.spin { animation: spin 0.6s linear infinite; }
   #pwa-refresh {
     background: var(--surface2); border: 1px solid var(--border); color: var(--text-muted);
-    width: 28px; height: 28px; border-radius: 6px; cursor: pointer; font-size: 14px;
+    width: 28px; height: 28px; border-radius: 6px; cursor: pointer; font-size: 0.875rem;
     display: flex; align-items: center; justify-content: center; transition: all 0.15s;
   }
   #pwa-refresh:hover { border-color: var(--border-hover); color: var(--text); }
   #pwa-refresh.spinning { animation: spin 0.6s linear infinite; }
-  #sidebar-toggle { background: var(--surface2); border: 1px solid var(--border); color: var(--text-muted); width: 28px; height: 28px; border-radius: 6px; cursor: pointer; font-size: 14px; display: none; align-items: center; justify-content: center; transition: all 0.15s; }
+  #sidebar-toggle { background: var(--surface2); border: 1px solid var(--border); color: var(--text-muted); width: 28px; height: 28px; border-radius: 6px; cursor: pointer; font-size: 0.875rem; display: none; align-items: center; justify-content: center; transition: all 0.15s; }
   #sidebar-toggle:hover { border-color: var(--border-hover); color: var(--text); }
   .ip-btn { background: var(--surface2); border: 1px solid var(--border); color: var(--text-muted); border-radius: 6px; padding: 0 8px; height: 28px; cursor: pointer; font-size: 0.68rem; font-family: monospace; transition: all 0.15s; white-space: nowrap; display: flex; align-items: center; gap: 4px; }
   .ip-btn:hover { border-color: var(--accent); color: var(--accent); }
@@ -819,7 +813,7 @@
   .mic-btn {
     background: none; border: 1px solid var(--border); border-radius: 6px;
     color: var(--text-muted); cursor: pointer; padding: 4px 8px;
-    font-size: 15px; line-height: 1; transition: all 0.15s;
+    font-size: 0.9375rem; line-height: 1; transition: all 0.15s;
     display: flex; align-items: center; justify-content: center;
   }
   .mic-btn:hover { border-color: var(--accent); color: var(--accent); }
@@ -865,7 +859,7 @@
   .attach-btn {
     background: none; border: 1px solid var(--border); border-radius: 6px;
     color: var(--text-muted); cursor: pointer; padding: 4px 8px;
-    font-size: 15px; line-height: 1; transition: all 0.15s;
+    font-size: 0.9375rem; line-height: 1; transition: all 0.15s;
   }
   .attach-btn:hover { border-color: var(--accent); color: var(--accent); }
   #attach-preview { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
@@ -1136,3 +1130,84 @@
 .ask-md strong { color: var(--text); }
 .ask-md em { color: var(--text-dim); font-size: 0.92em; }
 .ask-ref { font-size: 0.65em; color: var(--text-dim); background: var(--surface2); border-radius: 4px; padding: 0 4px; margin-left: 2px; }
+
+/* Scheda task: l'#id sta sempre nell'angolo in alto a destra; le icone d'azione appaiono
+   al passaggio del mouse in un gruppo sovrapposto, senza occupare spazio quando sono nascoste
+   (prima il loro spazio invisibile spingeva badge e id a metà scheda). */
+.note-item .note-meta { padding-right: 44px; }
+.note-item .note-id { position: absolute; top: 11px; right: 13px; margin: 0; }
+.note-item .note-actions {
+  position: absolute; top: 6px; right: 8px; z-index: 2; display: none; align-items: center; gap: 2px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 2px 6px;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.18);
+}
+.note-item:hover .note-actions, .note-item:focus-within .note-actions { display: flex; }
+.note-item:hover .note-id, .note-item:focus-within .note-id { visibility: hidden; }
+.note-actions .hide-btn, .note-actions .delete-btn { opacity: 0.8; font-size: 0.85rem; padding: 2px 3px; }
+.note-actions .hide-btn:hover, .note-actions .delete-btn:hover { opacity: 1; }
+@media (hover: none) {            /* touch: niente hover, le azioni restano visibili in riga */
+  .note-item .note-meta { padding-right: 0; }
+  .note-item .note-id { position: static; margin-left: auto; }
+  .note-item .note-actions { display: flex; position: static; background: none; border: none; box-shadow: none; padding: 0; }
+}
+
+/* Analisi: nome cliccabile + azioni sulla riga del documento */
+.doc-open-link { cursor: pointer; }
+.doc-open-link:hover { color: var(--accent); text-decoration: underline; }
+.doc-item-actions { display: flex; gap: 2px; flex-shrink: 0; opacity: 0.55; }
+.doc-selector-item:hover .doc-item-actions { opacity: 1; }
+.doc-item-actions .hide-btn { opacity: 1; font-size: 0.95rem; padding: 2px 6px; border-radius: 5px; color: var(--text-muted); }
+.doc-item-actions .hide-btn:hover { background: var(--surface2); }
+
+/* Dimensione del testo (Impostazioni › Dimensione del testo): scala tutto ciò che è in rem.
+   S è la dimensione storica dell'app; M è la predefinita. Salvata per dispositivo (localStorage). */
+html { font-size: 100%; }
+html[data-font="xs"] { font-size: 90%; }
+html[data-font="s"]  { font-size: 100%; }
+html[data-font="m"]  { font-size: 110%; }
+html[data-font="l"]  { font-size: 120%; }
+html[data-font="xl"] { font-size: 135%; }
+@media print { html { font-size: 100% !important; } }   /* la stampa del Gantt non cambia con la dimensione scelta */
+
+/* Gantt: assenze del Team. Lo sfondo colora solo i progetti della persona, con tinte tenui che si sommano
+   senza diventare scure se più persone mancano insieme. */
+.gantt-proj-block { position: relative; }
+.gantt-abs-layer { position: absolute; left: 15rem; right: 0; top: 0; bottom: 0; overflow: hidden; pointer-events: none; z-index: 0; }
+.gantt-abs-band { position: absolute; top: 0; bottom: 0; opacity: 0.16; }
+.gantt-closure-band { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, rgba(148,163,184,.22) 0 6px, rgba(148,163,184,.10) 6px 12px); border-left: 1px solid rgba(148,163,184,.5); border-right: 1px solid rgba(148,163,184,.5); overflow: hidden; }
+.gantt-closure-band span { position: absolute; bottom: 2px; left: 3px; font-size: 0.58rem; font-weight: 700; color: var(--text-dim); writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; }
+.gantt-period-band { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--pc) 16%, transparent); border-left: 2px solid var(--pc); border-right: 2px solid var(--pc); overflow: hidden; }
+.gantt-period-band span { position: absolute; top: 2px; left: 4px; right: 2px; font-size: 0.6rem; font-weight: 700; color: var(--pc); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.gantt-abs-bar { opacity: 0.9; }
+
+/* ── Ricerca globale nella barra in alto ─────────────────────────────────────── */
+.header-search { position: relative; flex: 1 1 14rem; min-width: 9rem; max-width: 26rem; }
+.header-search input {
+  width: 100%; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px;
+  color: var(--text); font-family: inherit; font-size: 0.8rem; padding: 6px 30px 6px 10px; outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.header-search input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-dim); }
+.header-search input::placeholder { color: var(--text-dim); }
+.header-search-kbd { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); pointer-events: none; opacity: 0.7; }
+.header-search input:focus + .header-search-kbd, .header-search input:not(:placeholder-shown) + .header-search-kbd { display: none; }
+.search-results {
+  position: absolute; top: calc(100% + 8px); left: 0; width: min(46rem, 94vw); max-height: 72vh; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; z-index: 400;
+  box-shadow: 0 12px 40px rgba(0,0,0,0.45);
+}
+.sr-item { padding: 9px 14px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.sr-item:last-of-type { border-bottom: none; }
+.sr-item:hover, .sr-item.active { background: var(--accent-dim); }
+.sr-meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 0.68rem; color: var(--text-dim); margin-bottom: 3px; }
+.sr-meta strong { color: var(--text-muted); font-weight: 600; }
+.sr-text { font-size: 0.84rem; line-height: 1.45; color: var(--text); word-break: break-word; }
+.sr-upd { font-size: 0.76rem; line-height: 1.4; color: var(--text-muted); margin-top: 2px; word-break: break-word; }
+.sr-text mark, .sr-upd mark { background: rgba(251,191,36,0.28); color: inherit; border-radius: 3px; padding: 0 1px; }
+.sr-foot { padding: 7px 14px; font-size: 0.68rem; color: var(--text-dim); border-top: 1px solid var(--border); background: var(--surface2); position: sticky; bottom: 0; }
+.sr-empty { padding: 18px 14px; font-size: 0.84rem; color: var(--text-muted); }
+@media (max-width: 768px) {
+  .header-search { flex: 1 1 6rem; min-width: 5rem; }
+  .header-search-kbd { display: none; }
+  .search-results { position: fixed; top: 56px; left: 8px; right: 8px; width: auto; }
+}
