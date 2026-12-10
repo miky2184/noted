@@ -2,7 +2,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from sqlmodel import Session, select
 from sqlalchemy import func, or_, and_, delete as sa_delete, update as sa_update, text
-from db.models import Link, Note, Recap, GanttProject, Context, NoteDependency, Document, Client, Stream, Phase, Absence
+from db.models import Link, Note, NoteUpdate, Recap, GanttProject, Context, NoteDependency, Document, Client, Stream, Phase, Absence
 
 
 # ── Context ────────────────────────────────────────────────────────────────────
@@ -109,6 +109,15 @@ def _sync_project_client_from_note(session: Session, project: Optional[str], cli
         session.commit()
 
 
+def track_completion(note: Note, previous_status: Optional[str]) -> None:
+    """Allinea completed_at al cambio di stato: impostato quando diventa "done",
+    azzerato se il task viene riaperto. Chiamare DOPO aver assegnato note.status."""
+    if note.status == "done" and previous_status != "done":
+        note.completed_at = datetime.now(timezone.utc)
+    elif note.status != "done":
+        note.completed_at = None
+
+
 def add_note(
     session: Session,
     content: str,
@@ -123,6 +132,9 @@ def add_note(
     ctx: str = "default",
     milestone_id: Optional[int] = None,
     stream_id: Optional[int] = None,
+    followup_date: Optional[date] = None,
+    recurrence: Optional[str] = None,
+    created_on: Optional[date] = None,
 ) -> Note:
     # milestone_id (Fase) e stream_id (Stream diretto) sono mutuamente esclusivi:
     # una nota è "dentro" una Fase oppure fa lei stessa da fase per uno Stream.
@@ -130,11 +142,17 @@ def add_note(
         milestone_id = None
     note = Note(content=content, tags=tags, cliente=cliente, project=project, priority=priority,
                 start_date=start_date, due_date=due_date, status=status, assignee=assignee,
-                context=ctx, milestone_id=milestone_id, stream_id=stream_id)
+                context=ctx, milestone_id=milestone_id, stream_id=stream_id,
+                followup_date=followup_date, recurrence=recurrence)
+    track_completion(note, None)
+    if created_on and created_on != date.today():
+        # nota registrata a posteriori (es. verbale di un meeting di ieri): stessa ora di adesso, giorno scelto
+        note.created_at = datetime.combine(created_on, datetime.now(timezone.utc).time(), tzinfo=timezone.utc)
     session.add(note)
     session.commit()
     session.refresh(note)
-    _sync_project_client_from_note(session, note.project, note.cliente, ctx)
+    if "meeting" not in note.tags_list():          # un meeting non fa nascere progetti nel Gantt
+        _sync_project_client_from_note(session, note.project, note.cliente, ctx)
     # _sync_project_client_from_note may have committed again (creating the
     # Client / updating the GanttProject), which expires `note`'s attributes
     # (expire_on_commit) — refresh once more so it's safe to read after the
@@ -153,6 +171,7 @@ def get_notes(
     status: Optional[str] = None,
     ctx: str = "default",
     limit: int = 50,
+    include_meetings: bool = False,
 ) -> list[Note]:
     stmt = select(Note).where(Note.context == ctx)
 
@@ -183,13 +202,16 @@ def get_notes(
     # esplicitamente per tag, es. per debug).
     if tag != "milestone":
         stmt = _exclude_milestone_tag(stmt)
+    if not include_meetings and tag != "meeting":
+        stmt = _exclude_meetings(stmt, periods=False)
 
     stmt = stmt.order_by(Note.created_at.desc()).limit(limit)
     return session.exec(stmt).all()
 
 
 def get_notes_for_recap(session: Session, day: Optional[date] = None, ctx: str = "default") -> list[Note]:
-    return get_notes(session, day=day or date.today(), ctx=ctx, limit=200)
+    # il recap della giornata deve tener conto anche dei meeting (decisioni, azioni)
+    return get_notes(session, day=day or date.today(), ctx=ctx, limit=200, include_meetings=True)
 
 
 def edit_note(
@@ -213,6 +235,11 @@ def edit_note(
     clear_milestone: bool = False,
     stream_id: Optional[int] = None,
     clear_stream_id: bool = False,
+    followup_date: Optional[date] = None,
+    clear_followup: bool = False,
+    recurrence: Optional[str] = None,
+    clear_recurrence: bool = False,
+    spawned: Optional[list] = None,
     ctx: Optional[str] = None,
 ) -> Optional[Note]:
     note = session.get(Note, note_id)
@@ -240,10 +267,20 @@ def edit_note(
         note.due_date = None
     elif due_date is not None:
         note.due_date = due_date
+    was_done = note.status == "done"
     if clear_status:
         note.status = None
     elif status is not None:
         note.status = status
+    track_completion(note, "done" if was_done else None)
+    if clear_recurrence:
+        note.recurrence = None
+    elif recurrence is not None:
+        note.recurrence = recurrence
+    if clear_followup:
+        note.followup_date = None
+    elif followup_date is not None:
+        note.followup_date = followup_date
     if clear_assignee:
         note.assignee = None
     elif assignee is not None:
@@ -265,9 +302,44 @@ def edit_note(
     session.add(note)
     session.commit()
     session.refresh(note)
-    _sync_project_client_from_note(session, note.project, note.cliente, note.context)
+    if note.status == "done" and not was_done:
+        nxt = spawn_next_occurrence(session, note)
+        if nxt is not None and spawned is not None:
+            spawned.append(nxt)
+    if "meeting" not in note.tags_list():
+        _sync_project_client_from_note(session, note.project, note.cliente, note.context)
     session.refresh(note)  # vedi commento in add_note: il sync può aver committato di nuovo
     return note
+
+
+def spawn_next_occurrence(session: Session, note: Note) -> Optional[Note]:
+    """Se `note` è ricorrente e appena completata, crea il task successivo (stato "da fare",
+    scadenza dal calendario, stessi cliente/progetto/priorità/assegnatari). Idempotente:
+    se esiste già un task aperto identico con la stessa scadenza non ne crea un secondo
+    (es. chiusura → riapertura → nuova chiusura)."""
+    from db.recurrence import is_valid, next_date
+    if not is_valid(note.recurrence):
+        return None
+    today = date.today()
+    due = next_date(note.recurrence, note.due_date, today)
+    dup = session.exec(select(Note).where(
+        Note.context == note.context, Note.content == note.content, Note.recurrence == note.recurrence,
+        Note.due_date == due, Note.status.in_(_OPEN_STATUSES))).first()
+    if dup:
+        return dup
+    shift = (due - note.due_date) if note.due_date else None      # mantiene durata e anticipo del sollecito
+    nxt = Note(
+        content=note.content, tags=note.tags, cliente=note.cliente, project=note.project,
+        priority=note.priority, assignee=note.assignee, context=note.context,
+        recurrence=note.recurrence, status="todo", due_date=due,
+        start_date=(note.start_date + shift) if (shift is not None and note.start_date) else None,
+        followup_date=(note.followup_date + shift) if (shift is not None and note.followup_date) else None,
+        milestone_id=note.milestone_id, stream_id=note.stream_id,
+    )
+    session.add(nxt)
+    session.commit()
+    session.refresh(nxt)
+    return nxt
 
 
 def _exclude_milestone_tag(stmt):
@@ -281,6 +353,55 @@ def _exclude_milestone_tag(stmt):
         ~Note.tags.ilike("%,milestone"),
         ~Note.tags.ilike("%,milestone,%"),
     )
+
+
+def _tag_filters(tag: str):
+    """Condizioni "la nota NON ha questo tag" (tags è una stringa separata da virgole)."""
+    return (
+        ~(Note.tags == tag),
+        ~Note.tags.ilike(f"{tag},%"),
+        ~Note.tags.ilike(f"%,{tag}"),
+        ~Note.tags.ilike(f"%,{tag},%"),
+    )
+
+
+def _exclude_meetings(stmt, periods: bool = True):
+    """I verbali di meeting (tag "meeting") hanno una sezione dedicata nella pagina Clienti:
+    non compaiono tra le note, la Board, il Gantt né in Oggi (restano però cercabili e
+    interrogabili con "Chiedi"). Anche i periodi (tag "periodo": frozen zone, UAT, ...) sono
+    sfondi del Gantt e non task: fuori da Board/Gantt/Oggi, ma restano nella lista note
+    (periods=False)."""
+    stmt = stmt.where(*_tag_filters("meeting"))
+    if periods:
+        stmt = stmt.where(*_tag_filters("periodo"))
+    return stmt
+
+
+PERIOD_TAG = "periodo"
+
+
+def _period_color(content: str) -> str:
+    """Tinta del periodo dal nome: stop/freeze = rosso, test/UAT = giallo, produzione = verde."""
+    t = (content or "").lower()
+    if any(k in t for k in ("frozen", "freeze", "blocc", "stop", "no release", "change freeze")):
+        return "#ef4444"
+    if any(k in t for k in ("uat", "test", "collaudo", "staging")):
+        return "#eab308"
+    if any(k in t for k in ("prod", "go-live", "go live", "golive", "rilascio", "live")):
+        return "#22c55e"
+    return "#60a5fa"
+
+
+def get_periods(session: Session, ctx: str = "default") -> list[dict]:
+    """Note-periodo (tag "periodo" + data inizio + data fine) per il Gantt: sfondo verticale
+    per cliente (e, se indicato, per progetto). Senza cliente valgono per tutti."""
+    rows = session.exec(select(Note).where(
+        Note.context == ctx, Note.start_date.is_not(None), Note.due_date.is_not(None),
+        or_(Note.tags == PERIOD_TAG, Note.tags.ilike(f"{PERIOD_TAG},%"),
+            Note.tags.ilike(f"%,{PERIOD_TAG}"), Note.tags.ilike(f"%,{PERIOD_TAG},%")),
+    ).order_by(Note.start_date)).all()
+    return [{"id": n.id, "content": n.content, "start_date": str(n.start_date), "end_date": str(n.due_date),
+             "cliente": n.cliente, "project": n.project, "color": _period_color(n.content)} for n in rows]
 
 
 def get_board_notes(
@@ -301,7 +422,7 @@ def get_board_notes(
     ctx: str = "default",
 ) -> list[Note]:
     stmt = select(Note).where(Note.status.isnot(None), Note.context == ctx)
-    stmt = _exclude_milestone_tag(stmt)
+    stmt = _exclude_meetings(_exclude_milestone_tag(stmt))
     stmt = _apply_board_filters(stmt, project, cliente, assignee, tag, priority, query, created_today, due_filter, no_project, no_cliente, no_tag, milestone_id, stream_id)
     stmt = stmt.order_by(Note.sort_order.asc(), Note.created_at.desc()).limit(500)
     return session.exec(stmt).all()
@@ -332,7 +453,7 @@ def get_inbox_notes(
         .where(Note.status.is_(None), Note.context == ctx)
         .where(Note.created_at >= since)
     )
-    stmt = _exclude_milestone_tag(stmt)
+    stmt = _exclude_meetings(_exclude_milestone_tag(stmt))
     stmt = _apply_board_filters(stmt, project, cliente, assignee, tag, priority, query, created_today, due_filter, no_project, no_cliente, no_tag, milestone_id, stream_id)
     stmt = stmt.order_by(Note.sort_order.asc(), Note.created_at.desc()).limit(limit)
     return session.exec(stmt).all()
@@ -427,6 +548,8 @@ def delete_note(session: Session, note_id: int, ctx: Optional[str] = None) -> bo
     if ctx is not None and note.context != ctx:
         return False
     session.exec(sa_delete(Document).where(Document.note_id == note_id))
+    session.exec(sa_update(Link).where(Link.note_id == note_id).values(note_id=None))   # il link resta, scollegato
+    session.exec(sa_delete(NoteUpdate).where(NoteUpdate.note_id == note_id))
     session.exec(sa_delete(NoteDependency).where(
         or_(NoteDependency.note_id == note_id, NoteDependency.blocker_id == note_id)
     ))
@@ -488,7 +611,7 @@ def get_today_activity(session: Session, ctx: str = "default", include_done: boo
     )
     if not include_done:
         stmt = stmt.where(or_(Note.status.is_(None), Note.status != "done"))
-    stmt = _exclude_milestone_tag(stmt)
+    stmt = _exclude_meetings(_exclude_milestone_tag(stmt))
     notes = session.exec(stmt).all()
 
     overdue, due_soon, starting_today, no_date = [], [], [], []
@@ -555,14 +678,28 @@ def search_notes(session: Session, query: str, ctx: str = "default", limit: int 
             {"query": fts, "ctx": ctx, "limit": limit},
         ).all()
     except Exception:
-        return _search_notes_like(session, query=query, ctx=ctx, limit=limit)
+        return _add_update_matches(session, _search_notes_like(session, query=query, ctx=ctx, limit=limit),
+                                   query, ctx, limit)
 
     ids = [row[0] for row in rows]
-    if not ids:
-        return []
-    notes = session.exec(select(Note).where(Note.id.in_(ids))).all()
+    notes = session.exec(select(Note).where(Note.id.in_(ids))).all() if ids else []
     by_id = {n.id: n for n in notes}
-    return [by_id[nid] for nid in ids if nid in by_id]
+    found = [by_id[nid] for nid in ids if nid in by_id]
+    return _add_update_matches(session, found, query, ctx, limit)
+
+
+def _add_update_matches(session: Session, found: list[Note], query: str, ctx: str, limit: int) -> list[Note]:
+    """Aggiunge ai risultati i task il cui testo di UN aggiornamento contiene tutti i termini."""
+    import re
+    terms = re.findall(r"[\w]+", query, flags=re.UNICODE)
+    if not terms:
+        return found
+    extra = session.exec(
+        select(Note).join(NoteUpdate, NoteUpdate.note_id == Note.id)
+        .where(Note.context == ctx, *[NoteUpdate.content.ilike(f"%{t}%") for t in terms])
+        .order_by(NoteUpdate.created_at.desc()).limit(limit)).all()
+    seen = {n.id for n in found}
+    return (found + [n for n in extra if n.id not in seen])[:limit]
 
 
 # ── Recaps ─────────────────────────────────────────────────────────────────────
@@ -642,31 +779,6 @@ def assign_gantt_project_client(session: Session, project_id: int, client_id: Op
 
 
 # ── Absences ─────────────────────────────────────────────────────────────────
-
-def get_absences(session: Session, ctx: str = "default") -> list[Absence]:
-    return session.exec(
-        select(Absence).where(Absence.context == ctx).order_by(Absence.start_date.asc())
-    ).all()
-
-def add_absence(session: Session, person: str, start_date: date, end_date: date, ctx: str = "default", color: Optional[str] = None) -> Absence:
-    a = Absence(person=person, start_date=start_date, end_date=end_date, context=ctx, color=color)
-    session.add(a); session.commit(); session.refresh(a)
-    return a
-
-def edit_absence_color(session: Session, absence_id: int, color: Optional[str]) -> Optional[Absence]:
-    a = session.get(Absence, absence_id)
-    if not a: return None
-    a.color = color
-    session.add(a); session.commit(); session.refresh(a)
-    return a
-
-def delete_absence(session: Session, absence_id: int) -> bool:
-    a = session.get(Absence, absence_id)
-    if not a: return False
-    session.delete(a)
-    session.commit()
-    return True
-
 
 # ── Streams ──────────────────────────────────────────────────────────────────
 
@@ -1058,9 +1170,9 @@ def _reconcile_projects_from_notes(session: Session, ctx: str) -> None:
     della creazione/modifica, questa riconciliazione (eseguita ad ogni lettura
     del Gantt) recupera i progetti/clienti mancanti — la nota non deve restare
     invisibile nel Gantt solo perché non ha ancora delle date."""
-    pairs = session.exec(
+    pairs = session.exec(_exclude_meetings(
         select(Note.cliente, Note.project)
-        .where(Note.context == ctx, Note.cliente.isnot(None), Note.project.isnot(None))
+        .where(Note.context == ctx, Note.cliente.isnot(None), Note.project.isnot(None)))
         .distinct()
     ).all()
     for cliente, project in pairs:
@@ -1068,6 +1180,7 @@ def _reconcile_projects_from_notes(session: Session, ctx: str) -> None:
 
 
 def get_gantt_data(session: Session, ctx: str = "default") -> dict:
+    from db import recurrence
     _reconcile_projects_from_notes(session, ctx=ctx)
     projects = get_gantt_projects(session, ctx=ctx)
 
@@ -1213,6 +1326,13 @@ def get_gantt_data(session: Session, ctx: str = "default") -> dict:
     # tabelle stream/phase restano nel DB (dati storici, nessuna migrazione
     # distruttiva): le note che vi erano agganciate compaiono comunque come
     # attività del progetto.
+    # Dipendenze tra task: il frontend ci disegna le frecce blocker → bloccato.
+    blocked_by_map: dict[int, list[int]] = {}
+    blocks_map: dict[int, list[int]] = {}
+    for d in session.exec(select(NoteDependency)).all():
+        blocked_by_map.setdefault(d.note_id, []).append(d.blocker_id)
+        blocks_map.setdefault(d.blocker_id, []).append(d.note_id)
+
     result = []
     for p in projects:
         if p.is_background:
@@ -1229,13 +1349,13 @@ def get_gantt_data(session: Session, ctx: str = "default") -> dict:
             if phase_ids:
                 linked.append(Note.milestone_id.in_(phase_ids))
             stmt = select(Note).where(Note.context == ctx, or_(*linked))
-            all_proj_notes = session.exec(_exclude_milestone_tag(stmt)).all()
+            all_proj_notes = session.exec(_exclude_meetings(_exclude_milestone_tag(stmt))).all()
             notes_with_due = sorted(all_proj_notes, key=_note_period_key)
             streams_data = []
 
         # Un progetto è a rischio se una sua nota bloccata/in attesa blocca altre note.
         has_risk_blocker = any(
-            n.status in ("blocked", "waiting", "backlog") and n.id in blocker_ids_in_use
+            n.status in ("blocked", "waiting") and n.id in blocker_ids_in_use
             for n in all_proj_notes
         )
         total = len(all_proj_notes)
@@ -1259,24 +1379,29 @@ def get_gantt_data(session: Session, ctx: str = "default") -> dict:
             "notes": [
                 {"id": n.id, "content": n.content, "due_date": str(n.due_date) if n.due_date else None, "status": n.status,
                  "start_date": str(n.start_date) if n.start_date else None,
-                 "assignee": n.assignee, "created_at": n.created_at.date().isoformat()}
+                 "assignee": n.assignee, "created_at": n.created_at.date().isoformat(),
+                 "blocked_by": blocked_by_map.get(n.id, []),
+                 "blocks": blocks_map.get(n.id, []),
+                 "recurrence": n.recurrence,
+                 "future": ([d.isoformat() for d in recurrence.future_dates(n.recurrence, n.due_date, date.today())]
+                            if n.recurrence and n.status != "done" else [])}
                 for n in notes_with_due
             ]
         })
-    absences = get_absences(session, ctx=ctx)
+    from db import config, team
     return {
         "projects": result,
         "clients": [{"id": c.id, "name": c.name} for c in clients],
-        "absences": [
-            {"id": a.id, "person": a.person, "start_date": str(a.start_date), "end_date": str(a.end_date), "color": a.color}
-            for a in absences
-        ],
+        # assenze delle persone del team, con i progetti su cui colorare lo sfondo (None = tutti)
+        "absences": team.absences_payload(session, ctx),
+        "periods": get_periods(session, ctx),
+        "closures": config.get_closures(),
     }
 
 
 # ── Overview "Oggi" e retrieval per Q&A ───────────────────────────────────────
 
-_OPEN_STATUSES = ("todo", "discuss", "wip", "waiting", "blocked")
+_OPEN_STATUSES = ("todo", "wip", "waiting", "blocked")
 _STOPWORDS = {
     "che", "cosa", "come", "con", "per", "del", "della", "dello", "dei", "delle", "degli", "nel",
     "nella", "nei", "sul", "sulla", "sui", "alla", "alle", "agli", "una", "uno", "gli", "sono",
@@ -1285,11 +1410,58 @@ _STOPWORDS = {
 }
 
 
+def _scope(stmt, cliente: Optional[str] = None, project: Optional[str] = None,
+           no_cliente: bool = False, no_project: bool = False):
+    """Restringe una query di Note a un cliente e/o progetto (confronto senza maiuscole).
+    no_cliente/no_project = "senza cliente / senza progetto"."""
+    if no_cliente:
+        stmt = stmt.where(Note.cliente.is_(None))
+    elif cliente:
+        stmt = stmt.where(func.lower(Note.cliente) == cliente.lower())
+    if no_project:
+        stmt = stmt.where(Note.project.is_(None))
+    elif project:
+        stmt = stmt.where(func.lower(Note.project) == project.lower())
+    return stmt
+
+
+def get_stale_tasks(session: Session, ctx: str = "default", days: int = 7) -> list[tuple[Note, int]]:
+    """Task aperti che nessuno tocca da almeno `days` giorni, dal più fermo, con i giorni di inattività.
+    Un task con un sollecito FUTURO non è "fermo": l'hai messo da parte apposta e tornerà da solo in Oggi.
+    Serve alla vista di pulizia: mostra soltanto, non cambia nulla."""
+    today = date.today()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    notes = session.exec(_exclude_meetings(_exclude_milestone_tag(
+        select(Note).where(Note.context == ctx, Note.status.in_(_OPEN_STATUSES))))).all()
+    out = []
+    for n in notes:
+        if n.followup_date and n.followup_date > today:
+            continue
+        last = (n.updated_at or n.created_at)
+        idle = (now - (last.replace(tzinfo=None) if last.tzinfo else last)).days
+        if idle >= days:
+            out.append((n, idle))
+    return sorted(out, key=lambda t: -t[1])
+
+
+def touch_note(session: Session, note_id: int, ctx: str) -> Optional[Note]:
+    """"Ancora attivo": segna il task come rivisto oggi senza modificarne il contenuto."""
+    note = get_note_for_ctx(session, note_id, ctx=ctx)
+    if not note:
+        return None
+    note.updated_at = datetime.now(timezone.utc)
+    session.add(note)
+    session.commit()
+    session.refresh(note)
+    return note
+
+
 def get_overview(session: Session, ctx: str = "default", stale_days: int = 7) -> dict:
     """Colpo d'occhio per la schermata Oggi, calcolato dagli stessi task/note
     (nessuna struttura parallela): in corso, in attesa/bloccati, fermi da
     `stale_days` giorni, conteggio inbox (note non classificate recenti) e
     note più recenti."""
+    from db import config, team
     open_stmt = _exclude_milestone_tag(
         select(Note).where(Note.context == ctx, Note.status.in_(_OPEN_STATUSES))
     )
@@ -1299,12 +1471,12 @@ def get_overview(session: Session, ctx: str = "default", stale_days: int = 7) ->
     def _naive(dt: datetime) -> datetime:
         return dt.replace(tzinfo=None) if dt.tzinfo else dt
 
+    today = date.today()
+    followups = sorted((n for n in open_notes if n.followup_date and n.followup_date <= today),
+                       key=lambda n: n.followup_date)
     wip = [n for n in open_notes if n.status == "wip"]
     waiting = [n for n in open_notes if n.status in ("waiting", "blocked")]
-    stale = sorted(
-        (n for n in open_notes if _naive(n.updated_at or n.created_at) < cutoff),
-        key=lambda n: _naive(n.updated_at or n.created_at),
-    )
+    stale = [n for n, _ in get_stale_tasks(session, ctx, stale_days)]      # stessa regola della vista di pulizia
     projects: dict[str, int] = {}
     for n in open_notes:
         if n.project:
@@ -1312,17 +1484,19 @@ def get_overview(session: Session, ctx: str = "default", stale_days: int = 7) ->
 
     inbox = get_inbox_notes(session, days=7, ctx=ctx, limit=200)
     recent = session.exec(
-        _exclude_milestone_tag(select(Note).where(Note.context == ctx))
+        _exclude_meetings(_exclude_milestone_tag(select(Note).where(Note.context == ctx)))
         .order_by(Note.created_at.desc()).limit(5)
     ).all()
     return {
-        "wip": wip, "waiting": waiting, "stale": stale[:10], "recent": recent,
+        "followups": followups, "wip": wip, "waiting": waiting, "stale": stale[:10], "stale_count": len(stale), "recent": recent,
         "inbox_count": len(inbox), "open_count": len(open_notes),
+        "absent": team.absent_overview(session, ctx),
         "projects": sorted(projects.items(), key=lambda kv: -kv[1])[:8],
     }
 
 
-def search_notes_any(session: Session, query: str, ctx: str = "default", limit: int = 12) -> list[Note]:
+def search_notes_any(session: Session, query: str, ctx: str = "default", limit: int = 12,
+                     cliente: Optional[str] = None, project: Optional[str] = None) -> list[Note]:
     """Retrieval per domande in linguaggio naturale: i termini significativi
     sono in OR (la ricerca normale li vuole tutti in AND, quindi una domanda
     intera non troverebbe nulla). FTS5 con ranking bm25; ripiego su LIKE."""
@@ -1332,6 +1506,18 @@ def search_notes_any(session: Session, query: str, ctx: str = "default", limit: 
              if len(t) >= 3 and t not in _STOPWORDS]
     if not terms:
         return []
+    found = _search_any_in_notes(session, terms, ctx, limit, cliente, project)
+    # anche i task in cui a corrispondere è un loro aggiornamento ("in attesa esecuzione AMS")
+    by_update = session.exec(_scope(
+        select(Note).join(NoteUpdate, NoteUpdate.note_id == Note.id).where(
+            Note.context == ctx, or_(*[NoteUpdate.content.ilike(f"%{t}%") for t in terms])),
+        cliente, project).order_by(NoteUpdate.created_at.desc()).limit(limit)).all()
+    seen = {n.id for n in found}
+    return (found + [n for n in by_update if n.id not in seen])[:limit]
+
+
+def _search_any_in_notes(session: Session, terms: list[str], ctx: str, limit: int,
+                         cliente: Optional[str], project: Optional[str]) -> list[Note]:
     try:
         rows = session.execute(
             text("""
@@ -1339,10 +1525,13 @@ def search_notes_any(session: Session, query: str, ctx: str = "default", limit: 
                 FROM note_fts
                 JOIN note ON note.id = note_fts.rowid
                 WHERE note_fts MATCH :query AND note.context = :ctx
+                  AND (:cliente IS NULL OR lower(note.cliente) = lower(:cliente))
+                  AND (:project IS NULL OR lower(note.project) = lower(:project))
                 ORDER BY bm25(note_fts), note.created_at DESC
                 LIMIT :limit
             """),
-            {"query": " OR ".join(f"{t}*" for t in terms), "ctx": ctx, "limit": limit},
+            {"query": " OR ".join(f"{t}*" for t in terms), "ctx": ctx, "limit": limit,
+             "cliente": cliente or None, "project": project or None},
         ).all()
         ids = [r[0] for r in rows]
         if ids:
@@ -1350,18 +1539,19 @@ def search_notes_any(session: Session, query: str, ctx: str = "default", limit: 
             return [by_id[i] for i in ids if i in by_id]
         return []
     except Exception:
-        stmt = select(Note).where(
+        stmt = _scope(select(Note).where(
             Note.context == ctx,
             or_(*[Note.content.ilike(f"%{t}%") for t in terms]),
-        ).order_by(Note.created_at.desc()).limit(limit)
+        ), cliente, project).order_by(Note.created_at.desc()).limit(limit)
         return session.exec(stmt).all()
 
 
-def get_notes_between(session: Session, start: date, end: date, ctx: str = "default", limit: int = 20) -> list[Note]:
+def get_notes_between(session: Session, start: date, end: date, ctx: str = "default", limit: int = 20,
+                      cliente: Optional[str] = None, project: Optional[str] = None) -> list[Note]:
     lo = datetime.combine(start, datetime.min.time()).replace(tzinfo=timezone.utc)
     hi = datetime.combine(end, datetime.max.time()).replace(tzinfo=timezone.utc)
     stmt = (
-        _exclude_milestone_tag(select(Note).where(Note.context == ctx))
+        _scope(_exclude_milestone_tag(select(Note).where(Note.context == ctx)), cliente, project)
         .where(Note.created_at >= lo, Note.created_at <= hi)
         .order_by(Note.created_at.desc()).limit(limit)
     )
@@ -1415,10 +1605,10 @@ def _title_from_note(content: str, url: str) -> str:
 
 def add_link(session: Session, url: str, title: str = "", cliente: Optional[str] = None,
              project: Optional[str] = None, note_id: Optional[int] = None, ctx: str = "default") -> Link:
-    link = Link(url=url.strip(), title=(title or "").strip(), cliente=cliente or None,
+    link = Link(url=url.strip(), title=(title or "").strip().upper(), cliente=cliente or None,
                 project=project or None, note_id=note_id, context=ctx)
     if not link.title:
-        link.title = link_source(link.url)
+        link.title = link_source(link.url).upper()
     session.add(link)
     session.commit()
     session.refresh(link)
@@ -1472,6 +1662,15 @@ def get_links(session: Session, ctx: str = "default", query: str = "",
     return session.exec(stmt).all()
 
 
+def get_links_bulk(session: Session, note_ids: list[int]) -> dict[int, list[Link]]:
+    """Link collegati a ciascuna nota (Link.note_id), per mostrarli sulle schede."""
+    result: dict[int, list[Link]] = {nid: [] for nid in note_ids}
+    if note_ids:
+        for l in session.exec(select(Link).where(Link.note_id.in_(note_ids)).order_by(Link.id)).all():
+            result[l.note_id].append(l)
+    return result
+
+
 def get_link_for_ctx(session: Session, link_id: int, ctx: str) -> Optional[Link]:
     link = session.get(Link, link_id)
     return link if link and link.context == ctx else None
@@ -1479,14 +1678,20 @@ def get_link_for_ctx(session: Session, link_id: int, ctx: str) -> Optional[Link]
 
 def edit_link(session: Session, link_id: int, ctx: str, url: Optional[str] = None,
               title: Optional[str] = None, cliente: Optional[str] = None,
-              project: Optional[str] = None) -> Optional[Link]:
+              project: Optional[str] = None, set_note: bool = False,
+              note_id: Optional[int] = None) -> Optional[Link]:
+    """set_note=True applica note_id (anche None = scollega dalla nota)."""
     link = get_link_for_ctx(session, link_id, ctx)
     if not link:
         return None
+    if set_note:
+        if note_id is not None and not get_note_for_ctx(session, note_id, ctx):
+            return None
+        link.note_id = note_id
     if url is not None:
         link.url = url.strip()
     if title is not None:
-        link.title = title.strip() or link_source(link.url)
+        link.title = title.strip().upper() or link_source(link.url).upper()
     if cliente is not None:
         link.cliente = cliente.strip() or None
     if project is not None:
@@ -1506,32 +1711,233 @@ def delete_link(session: Session, link_id: int, ctx: str) -> bool:
     return True
 
 
-URGENCY_LABELS = ["🔴 Scaduti", "🟠 In scadenza (7 giorni)", "🟡 Priorità alta", "🔵 In corso", "⚪ Altri aperti"]
+URGENCY_LABELS = ["🔔 Da sollecitare", "🔴 Scaduti", "🟠 In scadenza (7 giorni)", "🟡 Priorità alta",
+                  "🔵 In corso", "⚪ Altri aperti"]
 
 
 def urgency_band(n: Note, today: Optional[date] = None) -> int:
-    """0 scaduto · 1 scade entro 7 giorni · 2 priorità alta · 3 in corso · 4 altro."""
+    """0 da sollecitare · 1 scaduto · 2 scade entro 7 giorni · 3 priorità alta · 4 in corso · 5 altro."""
     today = today or date.today()
-    if n.due_date and n.due_date < today:
+    if n.followup_date and n.followup_date <= today:
         return 0
-    if n.due_date and n.due_date <= today + timedelta(days=7):
+    if n.due_date and n.due_date < today:
         return 1
-    if n.priority == "high":
+    if n.due_date and n.due_date <= today + timedelta(days=7):
         return 2
-    if n.status == "wip":
+    if n.priority == "high":
         return 3
-    return 4
+    if n.status == "wip":
+        return 4
+    return 5
 
 
-def get_priority_tasks(session: Session, ctx: str = "default", limit: int = 12) -> list[Note]:
+def get_priority_tasks(session: Session, ctx: str = "default", limit: int = 12,
+                       cliente: Optional[str] = None, project: Optional[str] = None) -> list[Note]:
     """Task aperti in ordine di urgenza (v. urgency_band), poi per scadenza e priorità.
     Serve alle domande su "cosa devo fare / priorità / scadenze"."""
     today = date.today()
-    notes = session.exec(
+    notes = session.exec(_scope(
         _exclude_milestone_tag(
             select(Note).where(Note.context == ctx, Note.status.in_(_OPEN_STATUSES))
-        )
+        ), cliente, project)
     ).all()
     prio = {"high": 0, "medium": 1, "low": 2}
     return sorted(notes, key=lambda n: (urgency_band(n, today), n.due_date or date.max,
                                         prio.get(n.priority, 1), n.created_at.replace(tzinfo=None)))[:limit]
+
+
+# ── Pagina cliente/progetto ────────────────────────────────────────────────────
+
+def get_hub_index(session: Session, ctx: str = "default") -> list[dict]:
+    """Elenco clienti → progetti con i conteggi, calcolato dalle note (la fonte di
+    verità di cliente/progetto) più i clienti/progetti Gantt ancora senza note."""
+    today = date.today()
+    notes = session.exec(_exclude_milestone_tag(select(Note).where(Note.context == ctx))).all()
+    clients: dict[str, dict] = {}   # chiave minuscola → {"name", "projects": {chiave: {...}}}
+
+    def slot(cliente: Optional[str], project: Optional[str]) -> dict:
+        ck = (cliente or "").lower()
+        c = clients.setdefault(ck, {"name": cliente, "projects": {}})
+        pk = (project or "").lower()
+        return c["projects"].setdefault(pk, {"project": project, "open": 0, "overdue": 0,
+                                              "followups": 0, "done": 0, "last": ""})
+
+    for n in notes:
+        is_meeting = "meeting" in n.tags_list()
+        if not n.cliente and not n.project and not is_meeting:
+            continue                     # un meeting senza cliente/progetto va comunque raggiungibile ("Senza cliente")
+        p = slot(n.cliente, n.project)
+        stamp = (n.updated_at or n.created_at).isoformat()
+        p["last"] = max(p["last"], stamp)
+        if n.status == "done":
+            p["done"] += 1
+        elif n.status in _OPEN_STATUSES:
+            p["open"] += 1
+            if n.due_date and n.due_date < today:
+                p["overdue"] += 1
+            if n.followup_date and n.followup_date <= today:
+                p["followups"] += 1
+
+    # clienti/progetti presenti nel Gantt ma ancora senza note
+    names = {c.id: c.name for c in session.exec(select(Client).where(Client.context == ctx)).all()}
+    for name in names.values():
+        clients.setdefault(name.lower(), {"name": name, "projects": {}})
+    for gp in session.exec(select(GanttProject).where(
+            GanttProject.context == ctx, GanttProject.is_background == False,  # noqa: E712
+            GanttProject.archived == False)).all():  # noqa: E712
+        slot(names.get(gp.client_id), gp.name)
+
+    out = []
+    for c in clients.values():
+        projects = sorted(c["projects"].values(),
+                          key=lambda p: (-p["open"], (p["project"] or "~").lower()))
+        out.append({
+            "cliente": c["name"],
+            "open": sum(p["open"] for p in projects),
+            "overdue": sum(p["overdue"] for p in projects),
+            "followups": sum(p["followups"] for p in projects),
+            "projects": projects,
+        })
+    # clienti con lavoro aperto in alto; "senza cliente" sempre in fondo
+    out.sort(key=lambda c: (c["cliente"] is None, -c["open"], (c["cliente"] or "").lower()))
+    return out
+
+
+def get_hub_detail(session: Session, ctx: str = "default", cliente: Optional[str] = None,
+                   project: Optional[str] = None, no_cliente: bool = False,
+                   no_project: bool = False) -> dict:
+    """Tutto ciò che riguarda un cliente e/o progetto in un colpo solo."""
+    today = date.today()
+    notes = session.exec(_scope(
+        _exclude_milestone_tag(select(Note).where(Note.context == ctx)),
+        cliente, project, no_cliente, no_project)).all()
+    prio = {"high": 0, "medium": 1, "low": 2}
+    meetings = sorted((n for n in notes if "meeting" in n.tags_list()),
+                      key=lambda n: n.created_at.replace(tzinfo=None), reverse=True)
+    notes = [n for n in notes if "meeting" not in n.tags_list()]       # i verbali hanno la loro sezione
+    open_ = sorted((n for n in notes if n.status in _OPEN_STATUSES),
+                   key=lambda n: (urgency_band(n, today), n.due_date or date.max, prio.get(n.priority, 1)))
+    done = sorted((n for n in notes if n.status == "done"),
+                  key=lambda n: (n.updated_at or n.created_at).replace(tzinfo=None), reverse=True)
+    plain = sorted((n for n in notes if n.status is None),
+                   key=lambda n: n.created_at.replace(tzinfo=None), reverse=True)
+    links = get_links(session, ctx=ctx, cliente=None if no_cliente else cliente,
+                      project=None if no_project else project)
+    if no_cliente:
+        links = [l for l in links if not l.cliente]
+    if no_project:
+        links = [l for l in links if not l.project]
+    docs_map = get_docs_bulk(session, [n.id for n in notes])
+    upcoming = [n.due_date for n in open_ if n.due_date and n.due_date >= today]
+    return {
+        "open": open_, "done": done[:10], "plain": plain[:10], "meetings": meetings[:50], "links": links,
+        "docs_map": docs_map,
+        "stats": {
+            "open": len(open_), "done": len(done),
+            "overdue": sum(1 for n in open_ if n.due_date and n.due_date < today),
+            "waiting": sum(1 for n in open_ if n.status in ("waiting", "blocked")),
+            "followups": sum(1 for n in open_ if n.followup_date and n.followup_date <= today),
+            "next_due": min(upcoming).isoformat() if upcoming else None,
+        },
+        "bands": [urgency_band(n, today) for n in open_],
+    }
+
+
+# ── Aggiornamenti datati sui task ──────────────────────────────────────────────
+
+def refresh_update_cache(session: Session, note: Note) -> None:
+    """Riallinea update_count / last_update sulla nota (v. Note). Non fa commit."""
+    ups = session.exec(select(NoteUpdate).where(NoteUpdate.note_id == note.id)
+                       .order_by(NoteUpdate.created_at.desc(), NoteUpdate.id.desc())).all()
+    note.update_count = len(ups)
+    note.last_update = ups[0].content if ups else None
+    note.last_update_at = ups[0].created_at if ups else None
+    session.add(note)
+
+
+def get_updates(session: Session, note_id: int) -> list[NoteUpdate]:
+    """Dal più recente al più vecchio."""
+    return session.exec(select(NoteUpdate).where(NoteUpdate.note_id == note_id)
+                        .order_by(NoteUpdate.created_at.desc(), NoteUpdate.id.desc())).all()
+
+
+def get_updates_bulk(session: Session, note_ids: list[int], per_note: int = 5) -> dict[int, list[NoteUpdate]]:
+    if not note_ids:
+        return {}
+    rows = session.exec(select(NoteUpdate).where(NoteUpdate.note_id.in_(note_ids))
+                        .order_by(NoteUpdate.created_at.desc(), NoteUpdate.id.desc())).all()
+    out: dict[int, list[NoteUpdate]] = {}
+    for u in rows:
+        if len(out.setdefault(u.note_id, [])) < per_note:
+            out[u.note_id].append(u)
+    return out
+
+
+def add_update(session: Session, note: Note, content: str) -> NoteUpdate:
+    upd = NoteUpdate(note_id=note.id, content=content.strip())
+    session.add(upd)
+    session.flush()
+    refresh_update_cache(session, note)
+    note.updated_at = datetime.now(timezone.utc)
+    session.commit()
+    session.refresh(upd)
+    session.refresh(note)
+    return upd
+
+
+def get_update_for_ctx(session: Session, update_id: int, ctx: str) -> tuple[Optional[NoteUpdate], Optional[Note]]:
+    upd = session.get(NoteUpdate, update_id)
+    note = session.get(Note, upd.note_id) if upd else None
+    if not upd or not note or note.context != ctx:
+        return None, None
+    return upd, note
+
+
+def edit_update(session: Session, update_id: int, ctx: str, content: str) -> Optional[Note]:
+    upd, note = get_update_for_ctx(session, update_id, ctx)
+    if not upd:
+        return None
+    upd.content = content.strip()
+    session.add(upd)
+    session.flush()
+    refresh_update_cache(session, note)
+    session.commit()
+    session.refresh(note)
+    return note
+
+
+def delete_update(session: Session, update_id: int, ctx: str) -> Optional[Note]:
+    upd, note = get_update_for_ctx(session, update_id, ctx)
+    if not upd:
+        return None
+    session.delete(upd)
+    session.flush()
+    refresh_update_cache(session, note)
+    session.commit()
+    session.refresh(note)
+    return note
+
+
+# ── Registro delle decisioni (dai meeting) ─────────────────────────────────────
+
+def get_decisions(session: Session, ctx: str = "default", cliente: Optional[str] = None,
+                  project: Optional[str] = None, no_cliente: bool = False, no_project: bool = False,
+                  since: Optional[datetime] = None, limit: int = 50) -> list[dict]:
+    """Le decisioni annotate nei meeting, dalla più recente. Sono dati letti dal contenuto
+    strutturato delle note taggate "meeting": nessuna tabella separata da mantenere."""
+    from web.services.meeting import MEETING_TAG, parse_meeting
+    stmt = _scope(select(Note).where(Note.context == ctx, Note.tags.ilike(f"%{MEETING_TAG}%")),
+                  cliente, project, no_cliente, no_project).order_by(Note.created_at.desc())
+    out: list[dict] = []
+    for n in session.exec(stmt).all():
+        if MEETING_TAG not in n.tags_list():
+            continue
+        if since and n.created_at.replace(tzinfo=None) < since:
+            continue
+        parsed = parse_meeting(n.content)
+        for d in parsed["decisions"]:
+            out.append({"text": d, "note_id": n.id, "meeting": parsed["title"],
+                        "date": n.created_at.date().isoformat(), "cliente": n.cliente, "project": n.project})
+            if len(out) >= limit:
+                return out
+    return out

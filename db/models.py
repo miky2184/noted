@@ -5,7 +5,9 @@ import json
 
 
 PRIORITIES = ("low", "medium", "high")
-STATUSES = ("backlog", "todo", "discuss", "wip", "waiting", "blocked", "done")
+STATUSES = ("todo", "wip", "waiting", "blocked", "done")
+# Stati rimossi (nessun task li usava): un dato che li contenga — es. un vecchio backup — vale "todo"
+LEGACY_STATUSES = {"backlog": "todo", "discuss": "todo"}
 
 class Context(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -22,6 +24,18 @@ class Note(SQLModel, table=True):
     priority: str = Field(default="medium")
     start_date: Optional[date] = None
     due_date: Optional[date] = None
+    # Per i task in attesa: quando "sollecitare" (risale in Oggi da quel giorno)
+    followup_date: Optional[date] = None
+    # Ricorrenza (regola compatta, v. db/recurrence.py): completando il task ne nasce il successivo
+    recurrence: Optional[str] = None
+    # Quando il task è stato completato (impostato al passaggio a "done", azzerato se riaperto):
+    # serve ai report "cosa ho completato nel periodo" senza dipendere da updated_at
+    completed_at: Optional[datetime] = None
+    # Riepilogo degli aggiornamenti (v. NoteUpdate), tenuto allineato da crud: evita un join
+    # ad ogni lista di note (Oggi, Board, Clienti, ricerca…)
+    update_count: int = Field(default=0)
+    last_update: Optional[str] = None
+    last_update_at: Optional[datetime] = None
     status: Optional[str] = Field(default=None, index=True)
     assignee: Optional[str] = None
     context: str = Field(default="default", index=True)
@@ -66,11 +80,32 @@ class Client(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
+class Person(SQLModel, table=True):
+    """Persona del team (tu compreso). `all_projects`: lavora su TUTTI i progetti, anche futuri
+    (tipicamente chi gestisce); gli altri sono assegnati a singoli progetti (v. PersonProject)."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str
+    color: Optional[str] = None
+    all_projects: bool = Field(default=False)
+    context: str = Field(default="default", index=True)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class PersonProject(SQLModel, table=True):
+    """Assegnazione di una persona a un progetto del Gantt."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    person_id: int = Field(foreign_key="person.id", index=True)
+    project_id: int = Field(foreign_key="ganttproject.id", index=True)
+
+
 class Absence(SQLModel, table=True):
-    """Assenza (ferie, malattia, ...) di una persona — banda sulla timeline,
-    indipendente da Cliente/Progetto."""
+    """Assenza (ferie, malattia, trasferta…) di una persona del team. Colora lo sfondo del Gantt
+    solo sui progetti a cui la persona lavora. `person` (testo) e `color` sono colonne storiche,
+    mantenute per compatibilità: ora contano `person_id` (→ Person) e `description`."""
     id: Optional[int] = Field(default=None, primary_key=True)
     person: str
+    person_id: Optional[int] = Field(default=None, foreign_key="person.id", index=True)
+    description: Optional[str] = None
     start_date: date
     end_date: date
     color: Optional[str] = None
@@ -153,4 +188,13 @@ class Link(SQLModel, table=True):
     project: Optional[str] = None
     note_id: Optional[int] = Field(default=None, foreign_key="note.id")
     context: str = Field(default="default", index=True)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), index=True)
+
+
+class NoteUpdate(SQLModel, table=True):
+    """Aggiornamento datato su un task/nota (es. "in attesa esecuzione AMS"): il diario
+    di avanzamento, separato dal testo originale che non viene mai riscritto."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    note_id: int = Field(foreign_key="note.id", index=True)
+    content: str
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), index=True)
